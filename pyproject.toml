@@ -1,0 +1,13 @@
+[project]
+name = "travelagentpoc"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "langchain>=1.4.8",
+    "langchain-anthropic>=1.7.9",
+    "langgraph>=1.2.19",
+    "langsmith>=0.14.17",
+    "python-dotenv>=1.2.4",
+]
