@@ -2,10 +2,14 @@
 
 import os
 from decimal import Decimal
-from typing import Protocol
+from typing import Literal, Protocol
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
+
+
+# Duffel's cabin vocabulary doubles as ours; another vendor's adapter maps to these.
+CabinClass = Literal["economy", "premium_economy", "business", "first"]
 
 
 class FlightOffer(BaseModel):
@@ -19,6 +23,7 @@ class FlightOffer(BaseModel):
     flight: str
     depart: str
     stops: int = Field(ge=0)
+    cabin: CabinClass
     duration: str
     price: Decimal = Field(ge=0)
     currency: str
@@ -35,6 +40,7 @@ class FlightVendor(Protocol):
         max_stops: int | None = None,
         currency: str = "USD",
         limit: int = 5,
+        cabin: CabinClass = "economy",
     ) -> list[FlightOffer]: ...
 
 
@@ -55,7 +61,17 @@ class DuffelVendor:
             },
         )
 
-    def search(self, origin, destination, date, max_price=None, max_stops=None, currency="USD", limit=5):
+    def search(
+        self,
+        origin: str,
+        destination: str,
+        date: str,
+        max_price: Decimal | None = None,
+        max_stops: int | None = None,
+        currency: str = "USD",
+        limit: int = 5,
+        cabin: CabinClass = "economy",
+    ) -> list[FlightOffer]:
         # Duffel's max_connections defaults to 1, so "no limit" must be sent explicitly as 2 (its max).
         max_connections = 2 if max_stops is None else max(0, min(max_stops, 2))
         # 1. Create the search without downloading every offer.
@@ -66,7 +82,7 @@ class DuffelVendor:
                 "data": {
                     "slices": [{"origin": origin, "destination": destination, "departure_date": date}],
                     "passengers": [{"type": "adult"}],
-                    "cabin_class": "economy",
+                    "cabin_class": cabin,
                     "max_connections": max_connections,
                 }
             },
@@ -90,7 +106,7 @@ class DuffelVendor:
         cap = Decimal(str(max_price)) if max_price is not None else None
         results: list[FlightOffer] = []
         for raw in r.json()["data"]:
-            offer = self._normalize(raw)
+            offer = self._normalize(raw, requested_cabin=cabin)
             # SHORTCUT: no FX conversion; offers in other currencies are skipped.
             if offer.currency != currency:
                 continue
@@ -101,9 +117,13 @@ class DuffelVendor:
                 break
         return results
 
-    def _normalize(self, raw: dict) -> FlightOffer:
+    def _normalize(self, raw: dict, requested_cabin: CabinClass) -> FlightOffer:
         sl = raw["slices"][0]
         first = sl["segments"][0]
+        # Cabin actually sold on the first segment; Duffel can omit it, so fall back to what we asked for.
+        # SHORTCUT: mixed-cabin itineraries report the first segment only. Real fix: lowest cabin across segments.
+        passengers = first.get("passengers") or [{}]
+        cabin = passengers[0].get("cabin_class") or requested_cabin
         return FlightOffer(
             offer_id=raw["id"],
             vendor=self.name,
@@ -111,6 +131,7 @@ class DuffelVendor:
             flight=first["marketing_carrier"]["iata_code"] + first["marketing_carrier_flight_number"],
             depart=first["departing_at"],
             stops=len(sl["segments"]) - 1,
+            cabin=cabin,
             duration=sl["duration"],
             price=Decimal(raw["total_amount"]),
             currency=raw["total_currency"],
@@ -127,3 +148,7 @@ if __name__ == "__main__":
         print(f"--- max_stops={stops}")
         for o in vendor.search("YVR", "YYZ", "2026-11-17", max_price=Decimal("400"), max_stops=stops):
             print(o.flight, o.airline, o.price, o.currency, "stops:", o.stops)
+    for cabin in ("premium_economy", "business", "first"):
+        print(f"--- cabin={cabin}")
+        for o in vendor.search("YVR", "YYZ", "2026-11-17", cabin=cabin, limit=3):
+            print(o.flight, o.airline, o.price, o.currency, "stops:", o.stops, "cabin:", o.cabin)

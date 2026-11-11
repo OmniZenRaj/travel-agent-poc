@@ -15,6 +15,7 @@ Good ideas that are not on the critical path yet. Add freely; pull one in only w
 | 2026-11-09 | Prompt caching | Long system prompt + tool defs; usage showed cache_read 0 | After graph works |
 | 2026-11-09 | Talking points added in diagram v2 (from JobHunt design review) | Idempotency key = approval snapshot id + outbox/reconcile; prompt injection (untrusted traveler/vendor text, code gate for booking); Workday as system of record (approvals via business processes, budgets from Financials); per-trip token budget + degraded mode / handoff to travel admin. Strongest for Anmol: Workday as system of record | Explain on Nov 15 review; build idempotency on WOC day |
 | 2026-11-09 | WOC one-pager | Ranjit writes, from lumber logistics experience; Claude reviews | Any evening |
+| 2026-11-11 | Cabin class policy (business / first) | Requirement not in design v2. Adapter + `TripRequest` now carry `cabin`; missing rule: allowed cabin by traveler level + flight duration, over-policy ask -> downgrade or exception approval (`# SHORTCUT` in day1.py). Add to diagram + DESIGN.md policy section | Policy/budget day |
 
 ## Questions for Anmol (week 1)
 - Model access: Bedrock, internal gateway, or direct?
