@@ -2,32 +2,11 @@
 
 import os
 from decimal import Decimal
-from typing import Literal, Protocol
+from typing import Protocol
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
 
-
-# Duffel's cabin vocabulary doubles as ours; another vendor's adapter maps to these.
-CabinClass = Literal["economy", "premium_economy", "business", "first"]
-
-
-class FlightOffer(BaseModel):
-    """One priced offer, normalized across vendors. Frozen: an offer is a snapshot (WOC)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    offer_id: str
-    vendor: str
-    airline: str
-    flight: str
-    depart: str
-    stops: int = Field(ge=0)
-    cabin: CabinClass
-    duration: str
-    price: Decimal = Field(ge=0)
-    currency: str
-    expires_at: str  # WOC: the offer's window
+from domain_models import CabinClass, FlightLeg, FlightOffer
 
 
 class FlightVendor(Protocol):
@@ -36,8 +15,9 @@ class FlightVendor(Protocol):
         origin: str,
         destination: str,
         date: str,
-        max_price: Decimal | None = None,
-        max_stops: int | None = None,
+        return_date: str | None = None,  # None = one-way
+        max_price: Decimal | None = None,  # cap on the itinerary total
+        max_stops: int | None = None,  # per leg
         currency: str = "USD",
         limit: int = 5,
         cabin: CabinClass = "economy",
@@ -66,6 +46,7 @@ class DuffelVendor:
         origin: str,
         destination: str,
         date: str,
+        return_date: str | None = None,
         max_price: Decimal | None = None,
         max_stops: int | None = None,
         currency: str = "USD",
@@ -74,13 +55,17 @@ class DuffelVendor:
     ) -> list[FlightOffer]:
         # Duffel's max_connections defaults to 1, so "no limit" must be sent explicitly as 2 (its max).
         max_connections = 2 if max_stops is None else max(0, min(max_stops, 2))
+        # Round trip = two slices in one request, so Duffel prices the itinerary as a whole.
+        slices = [{"origin": origin, "destination": destination, "departure_date": date}]
+        if return_date:
+            slices.append({"origin": destination, "destination": origin, "departure_date": return_date})
         # 1. Create the search without downloading every offer.
         r = self.client.post(
             "/air/offer_requests",
             params={"return_offers": "false"},
             json={
                 "data": {
-                    "slices": [{"origin": origin, "destination": destination, "departure_date": date}],
+                    "slices": slices,
                     "passengers": [{"type": "adult"}],
                     "cabin_class": cabin,
                     "max_connections": max_connections,
@@ -118,24 +103,30 @@ class DuffelVendor:
         return results
 
     def _normalize(self, raw: dict, requested_cabin: CabinClass) -> FlightOffer:
-        sl = raw["slices"][0]
-        first = sl["segments"][0]
-        # Cabin actually sold on the first segment; Duffel can omit it, so fall back to what we asked for.
-        # SHORTCUT: mixed-cabin itineraries report the first segment only. Real fix: lowest cabin across segments.
-        passengers = first.get("passengers") or [{}]
-        cabin = passengers[0].get("cabin_class") or requested_cabin
+        legs = [self._leg(sl, requested_cabin) for sl in raw["slices"]]
         return FlightOffer(
             offer_id=raw["id"],
             vendor=self.name,
             airline=raw["owner"]["name"],
-            flight=first["marketing_carrier"]["iata_code"] + first["marketing_carrier_flight_number"],
-            depart=first["departing_at"],
-            stops=len(sl["segments"]) - 1,
-            cabin=cabin,
-            duration=sl["duration"],
+            outbound=legs[0],
+            inbound=legs[1] if len(legs) > 1 else None,
             price=Decimal(raw["total_amount"]),
             currency=raw["total_currency"],
             expires_at=raw["expires_at"],
+        )
+
+    @staticmethod
+    def _leg(sl: dict, requested_cabin: CabinClass) -> FlightLeg:
+        first = sl["segments"][0]
+        # Cabin actually sold on the first segment; Duffel can omit it, so fall back to what we asked for.
+        # SHORTCUT: mixed-cabin legs report the first segment only. Real fix: lowest cabin across segments.
+        passengers = first.get("passengers") or [{}]
+        return FlightLeg(
+            flight=first["marketing_carrier"]["iata_code"] + first["marketing_carrier_flight_number"],
+            depart=first["departing_at"],
+            stops=len(sl["segments"]) - 1,
+            cabin=passengers[0].get("cabin_class") or requested_cabin,
+            duration=sl["duration"],
         )
 
 
@@ -144,11 +135,12 @@ if __name__ == "__main__":
 
     load_dotenv()
     vendor: FlightVendor = DuffelVendor()
-    for stops in (None, 0):
-        print(f"--- max_stops={stops}")
-        for o in vendor.search("YVR", "YYZ", "2026-11-17", max_price=Decimal("400"), max_stops=stops):
-            print(o.flight, o.airline, o.price, o.currency, "stops:", o.stops)
-    for cabin in ("premium_economy", "business", "first"):
-        print(f"--- cabin={cabin}")
-        for o in vendor.search("YVR", "YYZ", "2026-11-17", cabin=cabin, limit=3):
-            print(o.flight, o.airline, o.price, o.currency, "stops:", o.stops, "cabin:", o.cabin)
+    print("--- round trip YVR-YYZ")
+    for o in vendor.search("YVR", "YYZ", "2026-11-17", return_date="2026-11-20", max_price=Decimal("600")):
+        print(o.describe())
+    print("--- round trip YXS-YHZ, nonstop only")
+    for o in vendor.search("YXS", "YHZ", "2026-11-17", return_date="2026-11-20", max_stops=0):
+        print(o.describe())
+    print("--- one-way business")
+    for o in vendor.search("YVR", "YYZ", "2026-11-17", cabin="business", limit=3):
+        print(o.describe())

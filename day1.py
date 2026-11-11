@@ -1,12 +1,8 @@
 from dotenv import load_dotenv
-from langchain.chat_models import init_chat_model
+
+from llm import get_model  # the only place the model is chosen
 
 load_dotenv()
-
-def get_model():
-    """The only place the model is chosen. Swap providers here."""
-    return init_chat_model("anthropic:claude-sonnet-5-5")
-
 
 model = get_model()
 
@@ -17,7 +13,8 @@ from decimal import Decimal
 from langchain.messages import HumanMessage
 from langchain.tools import tool
 
-from vendors import CabinClass, DuffelVendor, FlightVendor
+from domain_models import CabinClass
+from vendors import DuffelVendor, FlightVendor
 
 print("\n--- Step 3: tools ---")
 vendor: FlightVendor = DuffelVendor()
@@ -28,20 +25,22 @@ def search_flights(
     origin: str,
     destination: str,
     date: str,
+    return_date: str | None = None,
     max_price: float | None = None,
     max_stops: int | None = None,
 ) -> list[dict]:
     """Search economy flights for one adult. Use IATA airport codes (e.g. YVR).
-    date is YYYY-MM-DD. max_price is an optional cap in USD; prices are USD.
+    date and return_date are YYYY-MM-DD; omit return_date only for an explicit one-way.
+    max_price is an optional cap in USD on the whole trip; prices are USD.
     max_stops is a hard filter: set 0 only when the traveler REQUIRES nonstop.
     If they merely prefer nonstop, leave it unset and rank nonstops first."""
     cap = Decimal(str(max_price)) if max_price is not None else None
-    offers = vendor.search(origin, destination, date, max_price=cap, max_stops=max_stops)
+    offers = vendor.search(origin, destination, date, return_date=return_date, max_price=cap, max_stops=max_stops)
     return [o.model_dump(mode="json") for o in offers]
 
 
 model_with_tools = model.bind_tools([search_flights])
-messages = [HumanMessage("Find flights Vancouver to Toronto on 2026-11-17 under $300 USD.")]
+messages = [HumanMessage("Find flights Vancouver to Toronto on 2026-11-17, returning 2026-11-20, under $400 USD.")]
 
 ai = model_with_tools.invoke(messages)  # 1. model REQUESTS a tool
 print("stop_reason:", ai.response_metadata.get("stop_reason"))
@@ -72,6 +71,7 @@ class TripRequest(BaseModel):
     origin: str = Field(description="IATA airport code, e.g. YVR")
     destination: str = Field(description="IATA airport code, e.g. YYZ")
     date: dt.date = Field(description="Departure date")
+    return_date: dt.date | None = Field(default=None, description="Return date; null only for a one-way")
     max_price: Decimal | None = Field(default=None, description="Price cap, only if the traveler stated one")
     currency: str = Field(default="USD", description="ISO 4217 currency of max_price")
     nonstop: Literal["require", "prefer", "any"] = Field(
@@ -86,10 +86,10 @@ class TripRequest(BaseModel):
 extractor = model.with_structured_output(TripRequest, method="json_schema")
 
 for text in (
-    "Find flights Vancouver to Toronto on 2026-11-17 under $300 USD.",
-    "I need to get from Prince George to Halifax Nov 20, nonstop only.",
-    "Vancouver to Toronto next Tuesday, ideally direct, budget 400 CAD.",
-    "Book me business class Vancouver to Toronto on Nov 17.",
+    "Find flights Vancouver to Toronto on 2026-11-17, returning 2026-11-20, under $400 USD.",
+    "I need to get from Prince George to Halifax Nov 20, back Nov 24, nonstop only.",
+    "Vancouver to Toronto next Tuesday, home Friday, ideally direct, budget 600 CAD.",
+    "Book me business class Vancouver to Toronto on Nov 17, returning Nov 19.",
 ):
     trip = extractor.invoke(f"Today is {dt.date.today()}. {text}")  # returns a TripRequest, not a message
     print(type(trip).__name__, trip.model_dump(mode="json"))
@@ -102,14 +102,15 @@ for text in (
         trip.origin,
         trip.destination,
         trip.date.isoformat(),
+        return_date=trip.return_date.isoformat() if trip.return_date else None,
         max_price=trip.max_price,
         max_stops=0 if trip.nonstop == "require" else None,
         currency=trip.currency,
         cabin=trip.cabin,
     )
     if trip.nonstop == "prefer":
-        offers = sorted(offers, key=lambda o: (o.stops > 0, o.price))
+        offers = sorted(offers, key=lambda o: (o.max_stops > 0, o.price))
     for o in offers:
-        print("  ", o.flight, o.airline, o.price, o.currency, "stops:", o.stops, "cabin:", o.cabin)
+        print("  ", o.describe())
     if not offers:
         print("   no offers")
