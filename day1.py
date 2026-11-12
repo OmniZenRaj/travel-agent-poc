@@ -35,7 +35,9 @@ def search_flights(
     max_stops is a hard filter: set 0 only when the traveler REQUIRES nonstop.
     If they merely prefer nonstop, leave it unset and rank nonstops first."""
     cap = Decimal(str(max_price)) if max_price is not None else None
-    offers = vendor.search(origin, destination, date, return_date=return_date, max_price=cap, max_stops=max_stops)
+    offers = vendor.search(
+        origin, destination, date, return_date=return_date, max_price=cap, max_stops=max_stops
+    ).offers
     return [o.model_dump(mode="json") for o in offers]
 
 
@@ -107,7 +109,7 @@ for text in (
         max_stops=0 if trip.nonstop == "require" else None,
         currency=trip.currency,
         cabin=trip.cabin,
-    )
+    ).offers
     if trip.nonstop == "prefer":
         offers = sorted(offers, key=lambda o: (o.max_stops > 0, o.price))
     for o in offers:

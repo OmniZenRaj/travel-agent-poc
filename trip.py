@@ -1,5 +1,7 @@
 """Intake: the extraction prompt, and the code that turns an LLM draft into a validated request."""
 
+import datetime as dt
+
 from pydantic import ValidationError
 
 from domain_models import TripDraft, TripRequest
@@ -21,21 +23,51 @@ Rules:
 
 REQUIRED = ("origin", "destination", "date")
 
+_FRIENDLY = {
+    "origin": "origin is not a 3-letter airport code",
+    "destination": "destination is not a 3-letter airport code",
+    "currency": "currency is not a 3-letter currency code",
+    "max_price": "the price cap must be more than zero",
+}
 
-def finalize(draft: TripDraft) -> tuple[TripRequest | None, list[str]]:
+
+def finalize(
+    draft: TripDraft, today: dt.date | None = None, default_currency: str = "USD"
+) -> tuple[TripRequest | None, list[str]]:
     """Code, not the model, decides whether a draft is complete.
 
     Returns (request, []) when usable, or (None, problems) where problems are
-    missing field names or validation messages to put to the traveler.
+    missing field names or plain-language issues to put to the traveler.
+
+    today: the traveler's current date. SHORTCUT: callers pass the server's date; real fix is the
+    traveler's timezone. default_currency: used when the traveler gave a cap without a currency
+    (callers pass the traveler's policy currency).
     """
-    missing = [f for f in REQUIRED if getattr(draft, f) is None]
+    today = today or dt.date.today()
+    problems = [f for f in REQUIRED if getattr(draft, f) is None]
     # Corporate travel is round trip unless the traveler explicitly says one-way.
     if draft.return_date is None and not draft.one_way:
-        missing.append("return date (or confirm it is one-way)")
-    if missing:
-        return None, missing
+        problems.append("return date (or confirm it is one-way)")
+    if draft.return_date is not None and draft.one_way:
+        problems.append("you said one-way but also gave a return date: which is it?")
+    # "Not in the past" is an intake rule, not a model rule: a stored request must still load later.
+    if draft.date is not None and draft.date < today:
+        problems.append("the departure date is in the past")
+    if problems:
+        return None, problems
+
+    data = draft.model_dump(exclude_none=True, exclude={"one_way"})
+    for code in ("origin", "destination", "currency"):  # models and travelers both write "yvr"
+        if code in data:
+            data[code] = data[code].strip().upper()
+    if "max_price" in data:
+        data.setdefault("currency", default_currency)
     try:
-        # exclude_none: unset optional fields fall back to TripRequest defaults (USD, any, economy).
-        return TripRequest.model_validate(draft.model_dump(exclude_none=True, exclude={"one_way"})), []
+        # Unset optional fields fall back to TripRequest defaults (any, economy).
+        return TripRequest.model_validate(data), []
     except ValidationError as e:
-        return None, [f"{'.'.join(map(str, err['loc'])) or 'request'}: {err['msg']}" for err in e.errors()]
+        problems = []
+        for err in e.errors():
+            field = str(err["loc"][0]) if err["loc"] else ""
+            problems.append(_FRIENDLY.get(field) or err["msg"].removeprefix("Value error, "))
+        return None, problems
