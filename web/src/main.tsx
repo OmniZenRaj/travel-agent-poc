@@ -1,0 +1,36 @@
+import {StrictMode} from 'react';
+import {createRoot} from 'react-dom/client';
+import {injectGlobal} from '@emotion/css';
+import {CanvasProvider} from '@workday/canvas-kit-react/common';
+import {fonts} from '@workday/canvas-kit-react/fonts';
+import {cssVar} from '@workday/canvas-kit-styling';
+import {system} from '@workday/canvas-tokens-web';
+
+// Canvas tokens are CSS variables; every Canvas Kit component reads them.
+import '@workday/canvas-tokens-web/css/base/_variables.css';
+import '@workday/canvas-tokens-web/css/brand/_variables.css';
+import '@workday/canvas-tokens-web/css/component/_variables.css';
+import '@workday/canvas-tokens-web/css/system/_variables.css';
+// Sana Canvas theme (the look of Workday's Sana apps). Must come after system so it wins.
+// It is switched on by data-theme="sana-canvas" on <html> in index.html.
+import '@workday/canvas-tokens-web/css/sana/_variables.css';
+
+import App from './App.tsx';
+
+// `fonts` is a list of @font-face rules (Sana Sans, IBM Plex Mono), loaded from Workday's CDN.
+injectGlobal(...fonts);
+injectGlobal({
+  'html, body': {
+    fontFamily: cssVar(system.fontFamily.default),
+    margin: 0,
+    minHeight: '100vh',
+  },
+});
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <CanvasProvider>
+      <App />
+    </CanvasProvider>
+  </StrictMode>,
+);
