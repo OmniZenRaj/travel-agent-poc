@@ -347,7 +347,9 @@ class TravelerProfile(BaseModel):
 
 
 # ----------------------------------------------------------------- flights
-BookingType = Literal["air", "hotel", "car", "rail"]  # Workday's four booking types
+# Workday's booking types. Travel policy sets approval actions for air, hotel, car and rail;
+# payment methods and supplier tiers also cover black car (chauffeured ground transport).
+BookingType = Literal["air", "hotel", "car", "rail", "black_car"]
 
 # Duffel's cabin vocabulary doubles as ours; another vendor's adapter maps to these.
 CabinClass = Literal["economy", "premium_economy", "business", "first"]
@@ -1367,8 +1369,10 @@ class SpendCommitment(BaseModel):
 
 # ---------------------------------------------------------------- expenses
 # What an approved trip becomes in Workday Expenses. We write these through Workday; we do not own them.
-SpendAuthorizationStatus = Literal["draft", "in_progress", "approved", "denied", "closed"]
-ExpenseReportStatus = Literal["draft", "in_progress", "approved", "paid"]
+# Workday's statuses. There is no "denied": a denial or a cancellation both end as Canceled (their spelling).
+SpendAuthorizationStatus = Literal["draft", "in_progress", "approved", "canceled", "closed"]
+# Workday's statuses. "Approved" means awaiting settlement; payment is tracked by settlement, not by a status here.
+ExpenseReportStatus = Literal["draft", "in_progress", "approved", "canceled"]
 
 
 class SpendAuthorizationLine(BaseModel):
