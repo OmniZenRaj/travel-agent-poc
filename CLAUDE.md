@@ -22,3 +22,18 @@ Corporate travel agent POC to learn the Workday Agent Factory stack (LangChain v
 
 ## Running
 - `uv run python <file>` (deactivate the JevZen venv first). Debug with VS Code "Debug current file" (loads `.env`).
+- `uv run pytest -q` runs the Python tests (`tests/`). Run them before every commit.
+- `cd web && npm run dev` runs the UI. `npm run build` (tsc + vite) and `npm run lint` (oxlint) must pass before a commit.
+
+## Layout
+- `domain_models.py`: all Pydantic models, grouped by bounded context. Shared by the graph, adapters and tests. Don't add models elsewhere.
+- `day1.py`, `day2.py`: LangGraph learning files. `TripState` stays in `day2.py` because it depends on LangGraph.
+- `policy.py`, `seed.py`, `vendors.py`, `trip.py`, `llm.py`: policy check, Workday-owned seed data, Duffel adapter, intake prompt, model factory.
+- `web/`: Vite + React 19 + TypeScript. Uses npm, not uv.
+- `web/src/types.ts` hand-mirrors the Python models. When a model changes, update it by hand until there is a generator.
+- `docs/`: system design diagram (excalidraw, PDF, PNG). Regeneration steps are in `temp/design-tools/` (gitignored).
+
+## UI
+- Build the UI with Workday Canvas Kit (`@workday/canvas-kit-react`), its tokens and the Sana Canvas theme. This is the Workday stack, so don't add another UI library or hand-rolled styling where Canvas Kit has the component.
+- Canvas Kit components are the default. Use the Sana Canvas tokens for colour and spacing, not hard-coded values.
+- Canvas Kit v16 deprecates style props (`gap="s"`, `margin="zero"`, `padding="l"`) and the `system.space` tokens. Style with `createStyles` + `system.gap` / `system.padding` and pass the class through `cs`. If VS Code shows a strikethrough, read the `@deprecated` note and use the replacement (some live in `@workday/canvas-kit-preview-react`).
