@@ -8,6 +8,7 @@ import datetime as dt
 from decimal import Decimal
 
 from domain_models import (
+    AgentIdentity,
     ApprovalRule,
     Budget,
     CabinByDuration,
@@ -32,6 +33,13 @@ TENANTS: dict[str, Tenant] = {
         Tenant(tenant_id=GLOBEX, customer="Globex", kind="sandbox"),
     )
 }
+
+# The Travel Agent's own accounts: one per execution mode, registered separately in each tenant.
+AGENTS: tuple[AgentIdentity, ...] = tuple(
+    AgentIdentity(tenant_id=t, agent_id=f"asu_travel_agent_{mode}_{t}", name="Travel Agent", mode=mode)
+    for t in (EXAMPLE, GLOBEX)
+    for mode in ("delegate", "ambient")
+)
 
 WORKERS: dict[str, Worker] = {
     w.worker_id: w
@@ -206,3 +214,13 @@ def worker_in(tenant_id: str, worker_id: str) -> Worker:
     if worker is None or worker.tenant_id != tenant_id:
         raise LookupError(f"no worker {worker_id} in tenant {tenant_id}")
     return worker
+
+
+
+def agent_in(tenant_id: str, mode: str) -> AgentIdentity:
+    """The Travel Agent's identity for one execution mode in one tenant. An agent that is not
+    registered in a tenant has no identity there and cannot act in it."""
+    for agent in AGENTS:
+        if agent.tenant_id == tenant_id and agent.mode == mode:
+            return agent
+    raise LookupError(f"no {mode} travel agent registered in tenant {tenant_id}")

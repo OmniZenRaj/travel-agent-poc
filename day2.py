@@ -7,6 +7,8 @@ Three ideas to step through in the debugger:
 """
 
 import datetime as dt
+import operator
+import uuid
 from typing import Annotated, Literal
 
 from dotenv import load_dotenv
@@ -15,8 +17,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from pydantic import BaseModel, Field
 
+from audit import audit_event, delegate_actor
 from domain_models import (
     ApprovalSnapshot,
+    AuditEvent,
+    AuditEventType,
     FlightOffer,
     PolicyVerdict,
     TripDraft,
@@ -39,6 +44,7 @@ class TripState(BaseModel):
     # Both come from the signed-in session, never from the request body or the LLM.
     tenant_id: str  # the Workday tenant; every lookup below is made inside it
     traveler_id: str  # Worker.worker_id
+    trip_id: str  # one per trip conversation; every audit event carries it
     request: TripRequest | None = None
     problems: list[str] = Field(default_factory=list)  # missing fields / validation errors from intake
     offers: list[FlightOffer] = Field(default_factory=list)
@@ -47,6 +53,16 @@ class TripState(BaseModel):
     # WOC fields, filled on the persistence + approval day.
     approval: ApprovalSnapshot | None = None
     booking_ref: str | None = None
+    # operator.add is a reducer, like add_messages: each node returns its new events and they are appended.
+    # SHORTCUT: the trail lives in graph state. Real fix: an append-only audit store, written in the
+    # same transaction as the decision it records.
+    audit: Annotated[list[AuditEvent], operator.add] = Field(default_factory=list)
+
+
+def _record(state: TripState, event_type: AuditEventType, subject_id: str | None = None, **detail: object) -> list[AuditEvent]:
+    """One audit event: By = the agent's delegate identity, On behalf of = the traveler."""
+    actor = delegate_actor(state.tenant_id, state.traveler_id)
+    return [audit_event(state.tenant_id, actor, state.trip_id, event_type, subject_id, **detail)]
 
 
 # ------------------------------------------------------------------- nodes
@@ -69,7 +85,11 @@ def intake(state: TripState) -> dict:
     # A new request invalidates everything derived from the previous one.
     # SHORTCUT: approval and booking_ref are not reset here; that belongs to the approval build,
     # where a changed request must also void a pending approval.
-    return {"request": request, "problems": problems, "offers": [], "verdicts": [], "search_note": None}
+    if request:
+        event = _record(state, "request_captured", request=request.model_dump_json())
+    else:
+        event = _record(state, "clarification_requested", problems="; ".join(problems))
+    return {"request": request, "problems": problems, "offers": [], "verdicts": [], "search_note": None, "audit": event}
 
 
 def clarify(state: TripState) -> dict:
@@ -93,7 +113,8 @@ def planner(state: TripState) -> dict:
             cabin=req.cabin,
         )
     except VendorError:
-        return {"offers": [], "search_note": "The flight search is unavailable right now."}
+        event = _record(state, "offers_searched", vendor="duffel", outcome="vendor unavailable")
+        return {"offers": [], "search_note": "The flight search is unavailable right now.", "audit": event}
 
     offers = list(result.offers)  # cheapest first
     if req.nonstop == "prefer":  # soft constraint = ranking
@@ -105,7 +126,15 @@ def planner(state: TripState) -> dict:
         notes.append(f"{result.skipped_over_cap} offers were over your {req.max_price} {req.currency} cap")
     # The whole ranked pool goes to the policy check; the cut to SHOW happens after it,
     # so blocked offers cannot crowd out a bookable one further down the list.
-    return {"offers": offers, "search_note": "; ".join(notes) or None}
+    event = _record(
+        state,
+        "offers_searched",
+        vendor="duffel",
+        returned=len(offers),
+        skipped_other_currency=result.skipped_other_currency or None,
+        skipped_over_cap=result.skipped_over_cap or None,
+    )
+    return {"offers": offers, "search_note": "; ".join(notes) or None, "audit": event}
 
 
 def no_results(state: TripState) -> dict:
@@ -127,7 +156,18 @@ def policy_check(state: TripState) -> dict:
     note = state.search_note
     if not bookable and ruled:
         note = "; ".join(filter(None, [note, f"all {len(ruled)} options are blocked by travel policy"]))
-    return {"offers": [o for o, _ in bookable], "verdicts": [v for _, v in bookable], "search_note": note}
+    event = _record(
+        state,
+        "policy_evaluated",
+        subject_id=group.policy_id,
+        policy_effective_from=group.effective_from,
+        rules_hash=group.rules_hash,
+        evaluated_on=today,
+        ruled=len(ruled),
+        bookable=sum(v.bookable for _, v in ruled),
+        shown=",".join(o.offer_id for o, _ in bookable) or None,
+    )
+    return {"offers": [o for o, _ in bookable], "verdicts": [v for _, v in bookable], "search_note": note, "audit": event}
 
 
 # ----------------------------------------------------------------- routing
@@ -176,7 +216,12 @@ if __name__ == "__main__":
         w = WORKERS[traveler_id]
         print(f"\n=== {w.name} ({w.job_title}): {text}")
         # stream_mode="updates": one item per node, showing only what that node changed.
-        state_in = {"tenant_id": w.tenant_id, "traveler_id": traveler_id, "messages": [HumanMessage(text)]}
+        state_in = {
+            "tenant_id": w.tenant_id,
+            "traveler_id": traveler_id,
+            "trip_id": f"trip_{uuid.uuid4().hex[:8]}",
+            "messages": [HumanMessage(text)],
+        }
         # metadata lands on the LangSmith trace, so runs can be filtered (and later access-controlled) by tenant.
         config = {"metadata": {"tenant_id": w.tenant_id}}
         for update in graph.stream(state_in, config, stream_mode="updates"):
@@ -187,6 +232,9 @@ if __name__ == "__main__":
                     print("   problems:", change["problems"])
                 for m in change.get("messages", []):
                     print("   AI:", m.content)
+                for e in change.get("audit", []):
+                    detail = " ".join(f"{k}={v[:60]}" for k, v in e.detail if k != "shown")
+                    print(f"   audit: {e.event_type} by={e.actor.actor_id} on_behalf_of={e.actor.on_behalf_of} {detail}")
                 if node == "planner":
                     print(f"   pool: {len(change['offers'])} offers ranked, sent to the policy check")
                 else:

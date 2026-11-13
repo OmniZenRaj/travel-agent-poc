@@ -5,7 +5,7 @@ for adapters, policy, the graph and, later, the API contract.
 
 Sections (one per bounded context; split into files when one grows too large):
   money       Money
-  workday     Tenant, Worker, CostCenter, Budget, Worktags, Actor  (Workday is system of record; read-only)
+  workday     Tenant, Worker, CostCenter, Budget, Worktags, AgentIdentity, Actor  (Workday is system of record)
   traveler    TravelerProfile, TravelDocument, LoyaltyProgram, TravelerPreferences, HotelPreferences, PaymentMethodRef
   flights     FlightSegment, FlightLeg, FlightOffer, AirlineCredit (vendor adapters normalize to these)
   lodging     HotelOffer
@@ -216,6 +216,29 @@ class Worktags(BaseModel):
 
     cost_center_id: str
     project: str | None = None
+
+
+# Workday's two agent execution modes. delegate: the agent acts on behalf of a signed-in user, and
+# may do only what that user may do AND its skills allow. ambient: the agent acts as itself on a
+# trigger or schedule, with its own narrow permissions.
+AgentMode = Literal["delegate", "ambient"]
+
+
+class AgentIdentity(BaseModel):
+    """The agent's own account in one tenant: Workday's Agent System User (ASU).
+
+    Workday creates one per execution mode when the agent is registered in a tenant's Agent System
+    of Record, each with its own OAuth client. It is never a shared service account, so every action
+    can be traced to the agent and, in delegate mode, to the user it acted for.
+    SHORTCUT: no credentials here; in production the identity is an OAuth client held by Workday.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    tenant_id: TenantId
+    agent_id: str  # the ASU's id; what Actor.actor_id holds when kind == "agent"
+    name: str
+    mode: AgentMode
 
 
 ActorKind = Literal["worker", "agent", "system"]
@@ -1431,6 +1454,9 @@ class ExpenseReport(BaseModel):
 # ------------------------------------------------------------------- audit
 AuditEventType = Literal[
     "trip_created",
+    "request_captured",
+    "clarification_requested",
+    "offers_searched",
     "offers_presented",
     "policy_evaluated",
     "exception_requested",
