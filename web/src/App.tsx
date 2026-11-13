@@ -1,8 +1,9 @@
 import {PrimaryButton, SecondaryButton} from '@workday/canvas-kit-react/button';
 import {Card} from '@workday/canvas-kit-react/card';
-import {Flex} from '@workday/canvas-kit-react/layout';
-import {StatusIndicator, StatusIndicatorType} from '@workday/canvas-kit-react/status-indicator';
 import {BodyText, Heading, Subtext} from '@workday/canvas-kit-react/text';
+import {StatusIndicator} from '@workday/canvas-kit-preview-react/status-indicator';
+import {createStyles, cssVar} from '@workday/canvas-kit-styling';
+import {system} from '@workday/canvas-tokens-web';
 
 import type {FlightLeg, FlightOffer, PolicyVerdict} from './types';
 
@@ -61,50 +62,85 @@ const formatMoney = (amount: string, currency: string) =>
 const formatDeparture = (iso: string) =>
   new Intl.DateTimeFormat(undefined, {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}).format(new Date(iso));
 
+// Canvas Kit v16 deprecates style props (gap="s", margin="zero", ...). Styles are static classes
+// built with createStyles from system tokens, and passed to components through the `cs` prop.
+const styles = {
+  page: createStyles({
+    display: 'flex',
+    justifyContent: 'center',
+    padding: cssVar(system.padding.xl),
+  }),
+  card: createStyles({
+    width: '100%',
+    maxWidth: '40rem',
+  }),
+  // A row with its two ends pushed apart.
+  row: createStyles({
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: cssVar(system.gap.md),
+  }),
+  stack: createStyles({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: cssVar(system.gap.md),
+  }),
+  priceRow: createStyles({
+    marginBlockStart: cssVar(system.gap.md),
+  }),
+  actions: createStyles({
+    display: 'flex',
+    gap: cssVar(system.gap.md),
+  }),
+  flush: createStyles({
+    margin: 0,
+  }),
+};
+
 function Leg({label, leg}: {label: string; leg: FlightLeg}) {
   return (
-    <Flex justifyContent="space-between" gap="s">
-      <BodyText size="small" margin="zero">
+    <div className={styles.row}>
+      <BodyText size="small" cs={styles.flush}>
         {label}: {leg.origin} to {leg.destination} · {leg.flight}
       </BodyText>
-      <Subtext size="large" margin="zero">
+      <Subtext size="large" cs={styles.flush}>
         {formatDeparture(leg.depart)} · {leg.stops === 0 ? 'Nonstop' : `${leg.stops} stop${leg.stops > 1 ? 's' : ''}`}
       </Subtext>
-    </Flex>
+    </div>
   );
 }
 
 export default function App() {
   return (
-    <Flex as="main" justifyContent="center" padding="l">
-      <Card maxWidth={640} width="100%">
+    <main className={styles.page}>
+      <Card cs={styles.card}>
         <Card.Heading>
-          <Flex justifyContent="space-between" alignItems="center" gap="s">
-            <Heading size="small" as="h1" margin="zero">
+          <div className={styles.row}>
+            <Heading size="small" as="h1" cs={styles.flush}>
               {offer.airline}
             </Heading>
-            <StatusIndicator
-              type={verdict.in_policy ? StatusIndicatorType.Green : StatusIndicatorType.Orange}
-              label={verdict.in_policy ? 'In policy' : 'Needs approval'}
-            />
-          </Flex>
+            <StatusIndicator variant={verdict.in_policy ? 'positive' : 'caution'}>
+              <StatusIndicator.Label>{verdict.in_policy ? 'In policy' : 'Needs approval'}</StatusIndicator.Label>
+            </StatusIndicator>
+          </div>
         </Card.Heading>
         <Card.Body>
-          <Flex flexDirection="column" gap="s">
+          <div className={styles.stack}>
             <Leg label="Outbound" leg={offer.outbound} />
             {offer.inbound && <Leg label="Return" leg={offer.inbound} />}
-            <Flex justifyContent="space-between" alignItems="center" gap="s" marginTop="s">
-              <Heading size="medium" as="p" margin="zero">
+            <div className={`${styles.row} ${styles.priceRow}`}>
+              <Heading size="medium" as="p" cs={styles.flush}>
                 {formatMoney(offer.price, offer.currency)}
               </Heading>
-              <Flex gap="s">
+              <div className={styles.actions}>
                 <SecondaryButton>Compare</SecondaryButton>
                 <PrimaryButton>Select</PrimaryButton>
-              </Flex>
-            </Flex>
-          </Flex>
+              </div>
+            </div>
+          </div>
         </Card.Body>
       </Card>
-    </Flex>
+    </main>
   );
 }

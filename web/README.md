@@ -1,32 +1,24 @@
-# React + TypeScript + Vite
+# TravelAgentPOC web
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19 + TypeScript + Vite, built on Workday Canvas Kit and the Sana Canvas theme.
 
-Currently, two official plugins are available:
+## Run
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```sh
+npm install
+npm run dev      # dev server
+npm run build    # tsc + vite build
+npm run lint     # oxlint
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Layout
+
+- `src/main.tsx`: loads Canvas tokens and the Sana theme, wraps the app in `CanvasProvider`.
+- `src/App.tsx`: the screen. Currently one sample offer card.
+- `src/types.ts`: hand-written mirror of the Python models in `../domain_models.py`. Keep in step by hand until generated.
+- `index.html`: `data-theme="sana-canvas"` switches on the Sana theme. Remove it to fall back to the base tokens.
+
+## Notes
+
+- Canvas Kit docs: https://workday.github.io/canvas-kit/
+- The React Compiler is not enabled.
