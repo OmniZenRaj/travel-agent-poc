@@ -17,7 +17,7 @@ def get_model(name: str | None = None) -> BaseChatModel:
     """name is a Bedrock inference profile id. Order: argument, TRAVEL_AGENT_MODEL, then the default.
 
     Run the POC on another model without editing code:
-        TRAVEL_AGENT_MODEL=us.amazon.nova-pro-v1:0 uv run python day2.py
+        TRAVEL_AGENT_MODEL=us.amazon.nova-pro-v1:0 uv run python trip_workflow.py
 
     Auth is the AWS identity and region from ~/.aws (an IAM role in production); there is no API key.
     """

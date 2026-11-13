@@ -11,4 +11,4 @@ RUN uv sync --frozen --no-dev --no-install-project
 # Code last: changes here don't reinstall dependencies
 COPY *.py ./
 
-CMD ["uv", "run", "--no-sync", "python", "day2.py"]
+CMD ["uv", "run", "--no-sync", "python", "trip_workflow.py"]

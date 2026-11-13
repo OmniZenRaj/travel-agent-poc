@@ -1,4 +1,4 @@
-"""Day 2: a LangGraph StateGraph. Intake -> (Clarify | Planner -> Policy check).
+"""The trip workflow: a LangGraph StateGraph. Intake -> (Clarify | Planner -> Policy check).
 
 Three ideas to step through in the debugger:
   1. State: one typed object every node reads; a node returns only the keys it changes.

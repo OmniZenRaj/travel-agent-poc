@@ -104,7 +104,7 @@ def ensure_dataset(client: Client) -> None:
 
 
 def make_target(model_name: str, stats: dict):
-    """The system under test: the same steps as day2.intake, with the model and the date pinned."""
+    """The system under test: the same steps as trip_workflow.intake, with the model and the date pinned."""
     # include_raw=True also returns the raw AIMessage, which carries the token counts.
     extractor = get_model(model_name).with_structured_output(TripDraft, include_raw=True)
     system = SystemMessage(INTAKE_SYSTEM_PROMPT.format(today=TODAY))

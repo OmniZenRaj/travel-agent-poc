@@ -7,7 +7,7 @@ import {system} from '@workday/canvas-tokens-web';
 
 import type {FlightLeg, FlightOffer, PolicyVerdict} from './types';
 
-// Sample data in the shape the graph returns today (day2.py). Replaced by the live stream later.
+// Sample data in the shape the graph returns today (trip_workflow.py). Replaced by the live stream later.
 const leg = (origin: string, destination: string, depart: string, arrive: string): FlightLeg => ({
   origin,
   destination,

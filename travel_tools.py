@@ -61,7 +61,7 @@ def travel_get_traveler_context(runtime: ToolRuntime[SessionContext]) -> str:
 # TODO(Ranjit): travel_search_flights
 #   Arguments: origin, destination, date, return_date | one_way, cabin, nonstop, max_price, currency.
 #              (TripDraft in domain_models.py already has this shape; `args_schema=TripDraft` reuses it.)
-#   Body:      trip.finalize -> vendor.search -> policy.evaluate, as in day2's intake / planner / policy_check.
+#   Body:      trip.finalize -> vendor.search -> policy.evaluate, as in trip_workflow's intake / planner / policy_check.
 #   Result:    at most 5 offers, each with offer_id, price, expiry and the policy verdict + reasons.
 #   Errors:    when finalize returns problems, return them as text the agent can act on; do not raise.
 #
