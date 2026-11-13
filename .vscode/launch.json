@@ -12,6 +12,22 @@
       "justMyCode": false
     },
     {
+      "name": "Debug current file (clean view)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${file}",
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "variablePresentation": {
+        "special": "hide",
+        "function": "hide",
+        "class": "group",
+        "protected": "group"
+      }
+    },
+    {
       "name": "Web: Vite dev server",
       "type": "node-terminal",
       "request": "launch",
