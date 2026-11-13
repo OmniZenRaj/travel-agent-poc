@@ -24,7 +24,7 @@ from domain_models import (
 )
 from llm import get_model
 from policy import evaluate, policy_for
-from seed import POLICY_GROUPS, WORKERS
+from seed import POLICY_GROUPS, WORKERS, worker_in
 from trip import INTAKE_SYSTEM_PROMPT, finalize
 from vendors import DuffelVendor, FlightVendor, VendorError
 
@@ -36,7 +36,9 @@ load_dotenv()
 class TripState(BaseModel):
     # add_messages is a reducer: a node returns new messages and they are APPENDED, not overwritten.
     messages: Annotated[list[AnyMessage], add_messages] = Field(default_factory=list)
-    traveler_id: str  # Worker.worker_id; comes from the signed-in session, never from the LLM
+    # Both come from the signed-in session, never from the request body or the LLM.
+    tenant_id: str  # the Workday tenant; every lookup below is made inside it
+    traveler_id: str  # Worker.worker_id
     request: TripRequest | None = None
     problems: list[str] = Field(default_factory=list)  # missing fields / validation errors from intake
     offers: list[FlightOffer] = Field(default_factory=list)
@@ -62,7 +64,7 @@ def intake(state: TripState) -> dict:
     system = SystemMessage(INTAKE_SYSTEM_PROMPT.format(today=today))
     draft = extractor.invoke([system, *state.messages])
     # A cap stated without a currency is read in the traveler's policy currency.
-    policy_currency = policy_for(WORKERS[state.traveler_id], today, POLICY_GROUPS).currency
+    policy_currency = policy_for(worker_in(state.tenant_id, state.traveler_id), today, POLICY_GROUPS).currency
     request, problems = finalize(draft, today=today, default_currency=policy_currency)
     # A new request invalidates everything derived from the previous one.
     # SHORTCUT: approval and booking_ref are not reset here; that belongs to the approval build,
@@ -119,7 +121,7 @@ def policy_check(state: TripState) -> dict:
     Rules on the whole pool, drops what policy blocks outright, then keeps the first SHOW.
     """
     today = dt.date.today()
-    group = policy_for(WORKERS[state.traveler_id], today, POLICY_GROUPS)
+    group = policy_for(worker_in(state.tenant_id, state.traveler_id), today, POLICY_GROUPS)
     ruled = [(o, evaluate(o, group, booked_on=today)) for o in state.offers]
     bookable = [(o, v) for o, v in ruled if v.bookable][:SHOW]
     note = state.search_note
@@ -174,8 +176,10 @@ if __name__ == "__main__":
         w = WORKERS[traveler_id]
         print(f"\n=== {w.name} ({w.job_title}): {text}")
         # stream_mode="updates": one item per node, showing only what that node changed.
-        state_in = {"traveler_id": traveler_id, "messages": [HumanMessage(text)]}
-        for update in graph.stream(state_in, stream_mode="updates"):
+        state_in = {"tenant_id": w.tenant_id, "traveler_id": traveler_id, "messages": [HumanMessage(text)]}
+        # metadata lands on the LangSmith trace, so runs can be filtered (and later access-controlled) by tenant.
+        config = {"metadata": {"tenant_id": w.tenant_id}}
+        for update in graph.stream(state_in, config, stream_mode="updates"):
             for node, change in update.items():
                 print(f"[{node}]")
                 if "request" in change:

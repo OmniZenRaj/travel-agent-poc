@@ -20,12 +20,15 @@ DEFAULT_POLICY_ID = "DEFAULT"
 def policy_for(worker: Worker, on: dt.date, groups: list[TravelPolicyGroup]) -> TravelPolicyGroup:
     """The worker's policy group as of `on`: first matching non-default group, else DEFAULT.
 
+    Tenancy: only groups in the worker's own tenant are considered, whatever `groups` holds.
     Effective dating: for each policy_id only the latest version already in effect counts.
     """
     current: dict[str, TravelPolicyGroup] = {}
     for g in sorted(groups, key=lambda g: g.effective_from):
-        if g.effective_from <= on:
+        if g.tenant_id == worker.tenant_id and g.effective_from <= on:
             current[g.policy_id] = g
+    if DEFAULT_POLICY_ID not in current:
+        raise LookupError(f"tenant {worker.tenant_id} has no {DEFAULT_POLICY_ID} travel policy in effect on {on}")
     for g in current.values():
         if g.policy_id != DEFAULT_POLICY_ID and g.members.matches(worker):
             return g

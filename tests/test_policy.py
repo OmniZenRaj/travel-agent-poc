@@ -88,7 +88,7 @@ def test_executives_get_their_own_rules():
 
 
 def test_effective_dating_picks_the_version_in_force():
-    newer = TravelPolicyGroup(policy_id="DEFAULT", name="Default", effective_from=dt.date(2026, 12, 1), currency="USD")
+    newer = TravelPolicyGroup(tenant_id="examplecorp_sbx", policy_id="DEFAULT", name="Default", effective_from=dt.date(2026, 12, 1), currency="USD")
     groups = [*POLICY_GROUPS, newer]
     assert policy_for(WORKERS["W-1001"], dt.date(2026, 11, 30), groups).effective_from == dt.date(2026, 1, 1)
     assert policy_for(WORKERS["W-1001"], dt.date(2026, 12, 1), groups).effective_from == dt.date(2026, 12, 1)

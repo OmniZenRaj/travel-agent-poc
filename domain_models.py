@@ -5,7 +5,7 @@ for adapters, policy, the graph and, later, the API contract.
 
 Sections (one per bounded context; split into files when one grows too large):
   money       Money
-  workday     Worker, CostCenter, Budget, Worktags, Actor          (Workday is system of record; read-only)
+  workday     Tenant, Worker, CostCenter, Budget, Worktags, Actor  (Workday is system of record; read-only)
   traveler    TravelerProfile, TravelDocument, LoyaltyProgram, TravelerPreferences, HotelPreferences, PaymentMethodRef
   flights     FlightSegment, FlightLeg, FlightOffer, AirlineCredit (vendor adapters normalize to these)
   lodging     HotelOffer
@@ -24,6 +24,10 @@ holds only immutable members (tuples, never dicts or lists): a change is a new v
 (model_copy(update=...)), which is what WOC snapshots rely on.
 Time: an instant (expiry, decision, booking) is a timezone-aware datetime. A local wall-clock time
 at a place (flight departure, car pick-up) stays naive and travels with its location.
+Tenancy: tenant_id is the Workday tenant (a customer has several: production, sandbox, ...). It is on
+every Workday-owned object and every record we store, and always comes from the signed-in session.
+SHORTCUT: the models not yet wired (traveler, itinerary, expenses) do not carry it yet; add it when
+they are first stored.
 Not yet wired into the graph: traveler, lodging, car, TripPlan*, itinerary, PolicyException, ApprovalRequest,
 Cancellation, SpendCommitment, Receipt, CardTransaction, AuditEvent.
 """
@@ -86,12 +90,34 @@ class Money(BaseModel):
 # Read-only copies of Workday-owned data. In the POC these come from seed data; in production
 # from Workday APIs. Field choice follows what Workday travel policy groups can match on
 # (users, departments, legal entities, cost centres, offices, job titles, countries, worker types).
+TenantId = Annotated[str, StringConstraints(min_length=1, pattern=r"^[a-z0-9_]+$")]
+# Workday tenant types. A sandbox is a copy of production used for testing.
+TenantKind = Literal["production", "sandbox", "sandbox_preview", "implementation"]
+
+
+class Tenant(BaseModel):
+    """One Workday tenant: the isolation boundary. A customer has several (production, sandbox, ...),
+    so this is not the customer. Everything the agent reads or stores belongs to exactly one tenant."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tenant_id: TenantId
+    customer: str
+    kind: TenantKind
+
+    @property
+    def vendor_mode(self) -> Literal["live", "test"]:
+        """Only a production tenant may book for real; every other kind uses the vendor's test mode."""
+        return "live" if self.kind == "production" else "test"
+
+
 WorkerType = Literal["employee", "contingent_worker"]
 
 
 class Worker(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    tenant_id: TenantId
     worker_id: str
     name: str
     email: str
@@ -109,6 +135,7 @@ class Worker(BaseModel):
 class CostCenter(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    tenant_id: TenantId
     cost_center_id: str
     name: str
     manager_id: str  # approves spend against this cost center
@@ -135,6 +162,7 @@ class Budget(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    tenant_id: TenantId
     cost_center_id: str
     period_start: dt.date
     period_end: dt.date
@@ -690,6 +718,7 @@ class Trip(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    tenant_id: TenantId
     trip_id: str
     traveler_id: str  # Worker.worker_id
     booked_by: Actor  # the traveler, a travel arranger, or the agent on their behalf
@@ -935,6 +964,7 @@ class TravelPolicyGroup(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    tenant_id: TenantId
     policy_id: str
     name: str
     parent_id: str | None = None  # group it inherits from
@@ -1046,6 +1076,7 @@ class ApprovalSnapshot(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    tenant_id: TenantId
     snapshot_id: str
     trip_id: str
     offer_id: str
@@ -1087,6 +1118,7 @@ class ApprovalDecision(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    tenant_id: TenantId  # the approver's tenant, from their session
     snapshot_id: str
     offer_hash: str  # must equal ApprovalSnapshot.offer_hash
     approver_id: str  # Worker.worker_id, taken from the authenticated session, never from a payload
@@ -1105,6 +1137,7 @@ class ApprovalRequest(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    tenant_id: TenantId
     request_id: str
     snapshot_id: str  # ApprovalSnapshot being approved
     traveler_id: str  # who the trip is for; may not approve their own trip
@@ -1127,6 +1160,9 @@ class ApprovalRequest(BaseModel):
 
     def _binding_problems(self, decision: ApprovalDecision, snapshot: ApprovalSnapshot) -> list[str]:
         problems = []
+        # Checked first and worded the same either way: an id from another tenant must not match.
+        if snapshot.tenant_id != self.tenant_id or decision.tenant_id != self.tenant_id:
+            problems.append("request, snapshot and decision are not in the same tenant")
         if snapshot.snapshot_id != self.snapshot_id or decision.snapshot_id != self.snapshot_id:
             problems.append("decision is for a different snapshot")
         if decision.offer_hash != snapshot.offer_hash:
@@ -1220,6 +1256,7 @@ class Booking(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    tenant_id: TenantId
     booking_id: str
     trip_id: str
     booking_type: BookingType = "air"
@@ -1254,6 +1291,7 @@ class Cancellation(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    tenant_id: TenantId
     cancellation_id: str
     booking_id: str
     requested_by: Actor
@@ -1283,6 +1321,7 @@ class SpendCommitment(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    tenant_id: TenantId
     commitment_id: str
     cost_center_id: str
     budget_period_id: str  # Budget.period_id
@@ -1410,6 +1449,7 @@ class AuditEvent(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    tenant_id: TenantId
     event_id: str
     occurred_at: AwareDatetime
     actor: Actor

@@ -28,6 +28,8 @@ from domain_models import (
 from seed import POLICY_GROUPS
 from tests.conftest import NOW, make_hotel, make_leg, make_offer
 
+T = "examplecorp_sbx"  # the tenant every builder below uses
+
 USD = lambda a: Money(amount=Decimal(a), currency="USD")  # noqa: E731
 
 
@@ -44,6 +46,7 @@ def verdict_for(offer_id="off_1"):
 
 
 def snapshot_for(offer, **kw):
+    base = dict(tenant_id=T) | kw
     return ApprovalSnapshot(
         snapshot_id="snap_1",
         trip_id="t1",
@@ -52,12 +55,13 @@ def snapshot_for(offer, **kw):
         total=offer.total,
         verdict=verdict_for(offer.offer_id),
         expires_at=offer.expires_at,
-        **kw,
+        **base,
     )
 
 
 def request_for(**kw):
     base = dict(
+        tenant_id=T,
         request_id="r1",
         snapshot_id="snap_1",
         traveler_id="W-1001",
@@ -71,6 +75,7 @@ def request_for(**kw):
 
 def decision_for(offer, **kw):
     base = dict(
+        tenant_id=T,
         snapshot_id="snap_1",
         offer_hash=offer.content_hash,
         approver_id="W-1000",
@@ -183,6 +188,7 @@ def test_request_invariants():
 def test_snapshot_invariants(offer):
     with pytest.raises(ValidationError, match="different offer"):
         ApprovalSnapshot(
+            tenant_id=T,
             snapshot_id="s",
             trip_id="t",
             offer_id="off_1",
@@ -206,6 +212,7 @@ def test_window_comes_from_the_vendor(offer):
 # ---- booking and cancellation states (F23)
 def booking(offer, **kw):
     base = dict(
+        tenant_id=T,
         booking_id="b1",
         trip_id="t1",
         booking_type="air",
@@ -234,6 +241,7 @@ def test_booking_invariants(offer):
 def test_cancellation_cannot_refund_a_negative_amount():
     with pytest.raises(ValidationError, match="negative"):
         Cancellation(
+            tenant_id=T,
             cancellation_id="c1",
             booking_id="b1",
             requested_by=Actor(kind="worker", actor_id="W-1001"),
@@ -248,6 +256,7 @@ def test_policy_groups_and_audit_events_are_immutable_and_hashable():
     hash(group)
     assert isinstance(group.approvals, tuple)
     event = AuditEvent(
+        tenant_id=T,
         event_id="e1",
         occurred_at=NOW,
         actor=Actor(kind="agent", actor_id="travel-agent", on_behalf_of="W-1001"),
@@ -261,6 +270,7 @@ def test_policy_groups_and_audit_events_are_immutable_and_hashable():
 def test_one_approval_rule_per_booking_type():
     with pytest.raises(ValidationError, match="same booking type"):
         TravelPolicyGroup(
+            tenant_id=T,
             policy_id="X",
             name="x",
             effective_from=dt.date(2026, 1, 1),
@@ -377,6 +387,7 @@ def test_hold_then_pay(offer):
 # ---- budget reservation (peer review H4)
 def budget():
     return Budget(
+        tenant_id=T,
         cost_center_id="CC-1",
         period_start=dt.date(2026, 1, 1),
         period_end=dt.date(2026, 12, 31),
@@ -408,6 +419,7 @@ def test_reservation_settles_one_way_or_the_other():
 
 def test_commitment_starts_reserved_without_a_booking():
     base = dict(
+        tenant_id=T,
         commitment_id="c1",
         cost_center_id="CC-1",
         budget_period_id="CC-1:2026-01-01",

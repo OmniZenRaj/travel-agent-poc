@@ -15,14 +15,29 @@ from domain_models import (
     FlightRules,
     PolicyMembers,
     PriceCapByDuration,
+    Tenant,
     TravelPolicyGroup,
     Worker,
 )
+
+# Two customers, so tenant isolation has something to be tested against. Both are sandbox tenants:
+# the POC books against Duffel test mode, which is what a non-production tenant is allowed to do.
+EXAMPLE = "examplecorp_sbx"  # the tenant every sample run uses
+GLOBEX = "globex_sbx"  # a second customer; its people and policy must never reach EXAMPLE's
+
+TENANTS: dict[str, Tenant] = {
+    t.tenant_id: t
+    for t in (
+        Tenant(tenant_id=EXAMPLE, customer="Example Corp", kind="sandbox"),
+        Tenant(tenant_id=GLOBEX, customer="Globex", kind="sandbox"),
+    )
+}
 
 WORKERS: dict[str, Worker] = {
     w.worker_id: w
     for w in (
         Worker(
+            tenant_id=EXAMPLE,
             worker_id="W-1000",
             name="Priya Nair",
             email="priya.nair@example.com",
@@ -35,6 +50,7 @@ WORKERS: dict[str, Worker] = {
             home_airport="YVR",
         ),
         Worker(
+            tenant_id=EXAMPLE,
             worker_id="W-1001",
             name="Sam Okafor",
             email="sam.okafor@example.com",
@@ -48,6 +64,7 @@ WORKERS: dict[str, Worker] = {
             home_airport="YVR",
         ),
         Worker(
+            tenant_id=EXAMPLE,
             worker_id="W-2001",
             name="Dana Whitfield",
             email="dana.whitfield@example.com",
@@ -59,14 +76,28 @@ WORKERS: dict[str, Worker] = {
             country="CA",
             home_airport="YYZ",
         ),
+        Worker(
+            tenant_id=GLOBEX,
+            worker_id="G-7001",
+            name="Lena Marsh",
+            email="lena.marsh@globex.example",
+            job_title="Software Engineer",
+            supervisory_org="Engineering",
+            cost_center_id="GX-100",
+            company="Globex Inc",
+            office="Seattle",
+            country="US",
+            home_airport="SEA",
+        ),
     )
 }
 
 COST_CENTERS: dict[str, CostCenter] = {
     c.cost_center_id: c
     for c in (
-        CostCenter(cost_center_id="CC-4100", name="Platform Engineering", manager_id="W-1000"),
-        CostCenter(cost_center_id="CC-5200", name="Sales", manager_id="W-2001"),
+        CostCenter(tenant_id=EXAMPLE, cost_center_id="CC-4100", name="Platform Engineering", manager_id="W-1000"),
+        CostCenter(tenant_id=EXAMPLE, cost_center_id="CC-5200", name="Sales", manager_id="W-2001"),
+        CostCenter(tenant_id=GLOBEX, cost_center_id="GX-100", name="Engineering", manager_id="G-7001"),
     )
 }
 
@@ -74,6 +105,7 @@ BUDGETS: dict[str, Budget] = {
     b.cost_center_id: b
     for b in (
         Budget(
+            tenant_id=EXAMPLE,
             cost_center_id="CC-4100",
             period_start=dt.date(2026, 1, 1),
             period_end=dt.date(2026, 12, 31),
@@ -83,6 +115,7 @@ BUDGETS: dict[str, Budget] = {
             spent=Decimal("21500"),
         ),
         Budget(
+            tenant_id=EXAMPLE,
             cost_center_id="CC-5200",
             period_start=dt.date(2026, 1, 1),
             period_end=dt.date(2026, 12, 31),
@@ -91,12 +124,21 @@ BUDGETS: dict[str, Budget] = {
             committed=Decimal("9000"),
             spent=Decimal("70000"),
         ),
+        Budget(
+            tenant_id=GLOBEX,
+            cost_center_id="GX-100",
+            period_start=dt.date(2026, 1, 1),
+            period_end=dt.date(2026, 12, 31),
+            currency="USD",
+            amount=Decimal("50000"),
+        ),
     )
 }
 
 # SHORTCUT: parent_id is recorded but inheritance is not resolved; each group is fully specified.
 POLICY_GROUPS: list[TravelPolicyGroup] = [
     TravelPolicyGroup(
+        tenant_id=EXAMPLE,
         policy_id="DEFAULT",
         name="Default",
         effective_from=dt.date(2026, 1, 1),
@@ -112,6 +154,7 @@ POLICY_GROUPS: list[TravelPolicyGroup] = [
         ),
     ),
     TravelPolicyGroup(
+        tenant_id=EXAMPLE,
         policy_id="EXEC",
         name="Executives",
         parent_id="DEFAULT",
@@ -126,4 +169,40 @@ POLICY_GROUPS: list[TravelPolicyGroup] = [
         ),
         air_international=FlightRules(highest_cabin="business", max_price=Decimal("8000")),
     ),
+    # Globex is deliberately more generous to engineers: if tenant filtering ever broke, Example Corp's
+    # Software Engineer (same job title) would pick up business class and the tests would catch it.
+    TravelPolicyGroup(
+        tenant_id=GLOBEX,
+        policy_id="DEFAULT",
+        name="Default",
+        effective_from=dt.date(2026, 1, 1),
+        currency="USD",
+        air_domestic=FlightRules(highest_cabin="economy", max_price=Decimal("300")),
+        air_international=FlightRules(highest_cabin="economy", max_price=Decimal("900")),
+    ),
+    TravelPolicyGroup(
+        tenant_id=GLOBEX,
+        policy_id="ENG",
+        name="Engineering",
+        parent_id="DEFAULT",
+        effective_from=dt.date(2026, 1, 1),
+        currency="USD",
+        members=PolicyMembers(job_titles=("Software Engineer",)),
+        air_domestic=FlightRules(highest_cabin="business", max_price=Decimal("4000")),
+        air_international=FlightRules(highest_cabin="business", max_price=Decimal("9000")),
+    ),
 ]
+
+
+def worker_in(tenant_id: str, worker_id: str) -> Worker:
+    """A worker, looked up inside one tenant. Stands in for a tenant-scoped Workday API call.
+
+    A worker in another tenant is reported exactly like one that does not exist, so the answer
+    never reveals what another tenant holds.
+    SHORTCUT: WORKERS is keyed by worker_id alone, so ids must be unique across the seed tenants.
+    Real fix: the store is keyed by (tenant_id, worker_id); two tenants may reuse an id.
+    """
+    worker = WORKERS.get(worker_id)
+    if worker is None or worker.tenant_id != tenant_id:
+        raise LookupError(f"no worker {worker_id} in tenant {tenant_id}")
+    return worker
