@@ -29,6 +29,8 @@ Corporate travel agent POC to learn the Workday Agent Factory stack (LangChain v
 - `domain_models.py`: all Pydantic models, grouped by bounded context. Shared by the graph, adapters and tests. Don't add models elsewhere.
 - `day1.py`, `day2.py`: LangGraph learning files. `TripState` stays in `day2.py` because it depends on LangGraph.
 - `policy.py`, `seed.py`, `vendors.py`, `trip.py`, `llm.py`: policy check, Workday-owned seed data, Duffel adapter, intake prompt, model factory.
+- `travel_tools.py`: the tools an AI agent can call. Each is a core function (plain typed Python, unit-tested) plus a `@tool` contract (name, description, arguments). Tenant and traveler come from `SessionContext` through `ToolRuntime`, never from the model. Ranjit types the tools.
+- `agent.py`: a small `create_agent` harness that exercises the tools. A test client, not the product.
 - `audit.py`: the agent's delegate actor (agent on behalf of a traveler, same tenant) and the audit event builder. Every decision node in the graph records one.
 - `web/`: Vite + React 19 + TypeScript. Uses npm, not uv.
 - `web/src/types.ts` hand-mirrors the Python models. When a model changes, update it by hand until there is a generator.

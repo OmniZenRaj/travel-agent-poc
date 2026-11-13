@@ -5,7 +5,8 @@ for adapters, policy, the graph and, later, the API contract.
 
 Sections (one per bounded context; split into files when one grows too large):
   money       Money
-  workday     Tenant, Worker, CostCenter, Budget, Worktags, AgentIdentity, Actor  (Workday is system of record)
+  workday     Tenant, Worker, CostCenter, Budget, Worktags, AgentIdentity, Actor, SessionContext,
+              TravelerContext  (Workday is system of record)
   traveler    TravelerProfile, TravelDocument, LoyaltyProgram, TravelerPreferences, HotelPreferences, PaymentMethodRef
   flights     FlightSegment, FlightLeg, FlightOffer, AirlineCredit (vendor adapters normalize to these)
   lodging     HotelOffer
@@ -259,6 +260,36 @@ class Actor(BaseModel):
         if self.kind == "agent" and not self.on_behalf_of:
             raise ValueError("an agent must act on behalf of a worker")
         return self
+
+
+class SessionContext(BaseModel):
+    """Who is signed in and which trip conversation this is. Built by the server from the session.
+
+    Tools receive it from the runtime; it is never a tool argument, so the model cannot choose a
+    tenant or act as someone else.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    tenant_id: TenantId
+    traveler_id: str  # Worker.worker_id of the signed-in user
+    trip_id: str
+
+
+class TravelerContext(BaseModel):
+    """What an agent needs to know about the traveler to plan a trip. No documents, no contact details."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    job_title: str
+    office: str
+    country: str
+    home_airport: str | None
+    cost_center_id: str
+    policy_id: str
+    policy_name: str
+    policy_currency: str
 
 
 # ---------------------------------------------------------------- traveler
