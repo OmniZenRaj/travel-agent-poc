@@ -7,7 +7,7 @@ requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.28.1",
     "langchain>=1.4.8",
-    "langchain-anthropic>=1.7.9",
+    "langchain-aws>=1.9.3",
     "langgraph>=1.2.19",
     "langsmith>=0.14.17",
     "python-dotenv>=1.2.4",

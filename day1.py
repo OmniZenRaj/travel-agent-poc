@@ -84,8 +84,8 @@ class TripRequest(BaseModel):
     )
 
 
-# json_schema = Anthropic native structured output; the default (forced tool call) warns on sonnet-5-5.
-extractor = model.with_structured_output(TripRequest, method="json_schema")
+# Default method = tool calling: the one structured-output path every Bedrock model supports.
+extractor = model.with_structured_output(TripRequest)
 
 for text in (
     "Find flights Vancouver to Toronto on 2026-11-17, returning 2026-11-20, under $400 USD.",

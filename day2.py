@@ -49,7 +49,8 @@ class TripState(BaseModel):
 
 # ------------------------------------------------------------------- nodes
 vendor: FlightVendor = DuffelVendor()
-extractor = get_model().with_structured_output(TripDraft, method="json_schema")
+# Default method = tool calling: the one structured-output path every Bedrock model supports.
+extractor = get_model().with_structured_output(TripDraft)
 
 SEARCH_POOL = 20  # how many offers to fetch and rank
 SHOW = 5  # how many to keep after ranking
