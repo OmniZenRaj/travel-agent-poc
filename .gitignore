@@ -20,3 +20,6 @@ temp/
 
 # LangGraph dev server local state (Studio)
 .langgraph_api/
+
+# Workday admin guides: proprietary and large; keep local, never commit
+docs/reference/
