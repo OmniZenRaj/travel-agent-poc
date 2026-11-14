@@ -55,6 +55,11 @@ def test_cap_without_currency_uses_the_policy_currency():
     assert finalize(draft(max_price=400, currency="usd"), today=TODAY, default_currency="CAD")[0].currency == "USD"
 
 
+def test_no_cap_still_searches_in_the_policy_currency():
+    assert finalize(draft(), today=TODAY, default_currency="CAD")[0].currency == "CAD"
+    assert finalize(draft(currency="eur"), today=TODAY, default_currency="CAD")[0].currency == "EUR"
+
+
 def test_problems_are_plain_language():
     assert finalize(draft(origin="Vancouver"), today=TODAY)[1] == ["origin is not a 3-letter airport code"]
     assert finalize(draft(destination="YVR"), today=TODAY)[1] == ["origin and destination are the same"]

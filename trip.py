@@ -40,7 +40,7 @@ def finalize(
     missing field names or plain-language issues to put to the traveler.
 
     today: the traveler's current date. SHORTCUT: callers pass the server's date; real fix is the
-    traveler's timezone. default_currency: used when the traveler gave a cap without a currency
+    traveler's timezone. default_currency: used when the traveler named no currency
     (callers pass the traveler's policy currency).
     """
     today = today or dt.date.today()
@@ -60,8 +60,9 @@ def finalize(
     for code in ("origin", "destination", "currency"):  # models and travelers both write "yvr"
         if code in data:
             data[code] = data[code].strip().upper()
-    if "max_price" in data:
-        data.setdefault("currency", default_currency)
+    # The search currency is the traveler's policy currency unless they named one, cap or no cap:
+    # policy compares fares in its own currency, so searching in another flags every offer.
+    data.setdefault("currency", default_currency)
     try:
         # Unset optional fields fall back to TripRequest defaults (any, economy).
         return TripRequest.model_validate(data), []
