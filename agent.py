@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain.messages import AIMessage, HumanMessage, ToolMessage
 
-from domain_models import SessionContext
+from domain_models import CallerContext
 from llm import get_model
 from seed import WORKERS
 from travel_tools import TOOLS
@@ -26,13 +26,13 @@ SYSTEM_PROMPT = (
 )
 
 # context_schema: the type of the per-run context. Tools read it through ToolRuntime; the model never sees it.
-agent = create_agent(get_model(), TOOLS, system_prompt=SYSTEM_PROMPT, context_schema=SessionContext)
+agent = create_agent(get_model(), TOOLS, system_prompt=SYSTEM_PROMPT, context_schema=CallerContext)
 
 
 def run(traveler_id: str, text: str) -> None:
     worker = WORKERS[traveler_id]
     print(f"\n=== {worker.name} ({worker.job_title}): {text}")
-    context = SessionContext(tenant_id=worker.tenant_id, traveler_id=traveler_id, trip_id=f"trip_{uuid.uuid4().hex[:8]}")
+    context = CallerContext(tenant_id=worker.tenant_id, traveler_id=traveler_id, trip_id=f"trip_{uuid.uuid4().hex[:8]}")
     config = {"metadata": {"tenant_id": worker.tenant_id}}  # lands on the LangSmith trace
     state_in = {"messages": [HumanMessage(text)]}
     for update in agent.stream(state_in, config, context=context, stream_mode="updates"):

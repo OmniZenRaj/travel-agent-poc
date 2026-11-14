@@ -5,7 +5,7 @@ for adapters, policy, the graph and, later, the API contract.
 
 Sections (one per bounded context; split into files when one grows too large):
   money       Money
-  workday     Tenant, Worker, CostCenter, Budget, Worktags, AgentIdentity, Actor, SessionContext,
+  workday     Tenant, Worker, CostCenter, Budget, Worktags, AgentIdentity, Actor, CallerContext,
               TravelerContext  (Workday is system of record)
   traveler    TravelerProfile, TravelDocument, LoyaltyProgram, TravelerPreferences, HotelPreferences, PaymentMethodRef
   flights     FlightSegment, FlightLeg, FlightOffer, AirlineCredit (vendor adapters normalize to these)
@@ -262,11 +262,13 @@ class Actor(BaseModel):
         return self
 
 
-class SessionContext(BaseModel):
-    """Who is signed in and which trip conversation this is. Built by the server from the session.
+class CallerContext(BaseModel):
+    """The authenticated caller and their scope: tenant, signed-in traveler, and the trip this run is for.
 
-    Tools receive it from the runtime; it is never a tool argument, so the model cannot choose a
-    tenant or act as someone else.
+    Built by the server from the login session and fixed for the whole run. It is LangGraph's run
+    "context" (read-only facts), not the conversation, which accumulates in state. Nodes and tools
+    receive it from the runtime; it is never a tool argument, so the model cannot choose a tenant
+    or act as someone else.
     """
 
     model_config = ConfigDict(frozen=True)

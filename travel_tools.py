@@ -16,14 +16,14 @@ import datetime as dt
 
 from langchain.tools import ToolRuntime, tool
 
-from domain_models import SessionContext, TravelerContext
+from domain_models import CallerContext, TravelerContext
 from policy import policy_for
 from seed import POLICY_GROUPS, worker_in
 
 
 # ------------------------------------------------------------ worked example
 # Layer 1, the core function: plain typed Python, no AI and no LangChain. Unit-test this.
-def traveler_context(ctx: SessionContext, today: dt.date | None = None) -> TravelerContext:
+def traveler_context(ctx: CallerContext, today: dt.date | None = None) -> TravelerContext:
     worker = worker_in(ctx.tenant_id, ctx.traveler_id)
     group = policy_for(worker, today or dt.date.today(), POLICY_GROUPS)
     return TravelerContext(
@@ -42,7 +42,7 @@ def traveler_context(ctx: SessionContext, today: dt.date | None = None) -> Trave
 # Layer 2, the tool contract: the name, the docstring (the model reads it as the description),
 # the arguments the model may supply, and how the result and errors are presented to it.
 @tool
-def travel_get_traveler_context(runtime: ToolRuntime[SessionContext]) -> str:
+def travel_get_traveler_context(runtime: ToolRuntime[CallerContext]) -> str:
     """Returns who the current traveler is: name, job title, office, country, home airport,
     cost center and the travel policy group that applies to them today.
 

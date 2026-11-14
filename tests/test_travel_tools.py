@@ -4,14 +4,14 @@ import datetime as dt
 
 import pytest
 
-from domain_models import SessionContext
+from domain_models import CallerContext
 from travel_tools import TOOLS, travel_get_traveler_context, traveler_context
 
 ON = dt.date(2026, 11, 12)
 
 
-def _ctx(tenant_id: str, traveler_id: str) -> SessionContext:
-    return SessionContext(tenant_id=tenant_id, traveler_id=traveler_id, trip_id="trip_test")
+def _ctx(tenant_id: str, traveler_id: str) -> CallerContext:
+    return CallerContext(tenant_id=tenant_id, traveler_id=traveler_id, trip_id="trip_test")
 
 
 # ----------------------------------------------------------- core function

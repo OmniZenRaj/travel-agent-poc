@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 from langchain.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field
 
 from audit import audit_event, delegate_actor
@@ -24,6 +25,7 @@ from domain_models import (
     AuditEventType,
     FlightOffer,
     PolicyVerdict,
+    CallerContext,
     TripDraft,
     TripRequest,
 )
@@ -41,10 +43,8 @@ load_dotenv()
 class TripState(BaseModel):
     # add_messages is a reducer: a node returns new messages and they are APPENDED, not overwritten.
     messages: Annotated[list[AnyMessage], add_messages] = Field(default_factory=list)
-    # Both come from the signed-in session, never from the request body or the LLM.
-    tenant_id: str  # the Workday tenant; every lookup below is made inside it
-    traveler_id: str  # Worker.worker_id
-    trip_id: str  # one per trip conversation; every audit event carries it
+    # Tenant, traveler and trip id are NOT state: no node may change them. They arrive as the run's
+    # context (CallerContext), built from the signed-in session, never from the request body or the LLM.
     request: TripRequest | None = None
     problems: list[str] = Field(default_factory=list)  # missing fields / validation errors from intake
     offers: list[FlightOffer] = Field(default_factory=list)
@@ -59,10 +59,10 @@ class TripState(BaseModel):
     audit: Annotated[list[AuditEvent], operator.add] = Field(default_factory=list)
 
 
-def _record(state: TripState, event_type: AuditEventType, subject_id: str | None = None, **detail: object) -> list[AuditEvent]:
+def _record(ctx: CallerContext, event_type: AuditEventType, subject_id: str | None = None, **detail: object) -> list[AuditEvent]:
     """One audit event: By = the agent's delegate identity, On behalf of = the traveler."""
-    actor = delegate_actor(state.tenant_id, state.traveler_id)
-    return [audit_event(state.tenant_id, actor, state.trip_id, event_type, subject_id, **detail)]
+    actor = delegate_actor(ctx.tenant_id, ctx.traveler_id)
+    return [audit_event(ctx.tenant_id, actor, ctx.trip_id, event_type, subject_id, **detail)]
 
 
 # ------------------------------------------------------------------- nodes
@@ -74,21 +74,22 @@ SEARCH_POOL = 20  # how many offers to fetch and rank
 SHOW = 5  # how many to keep after ranking
 
 
-def intake(state: TripState) -> dict:
+def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     """LLM: traveler text -> TripDraft. Code: draft -> validated TripRequest, or a list of problems."""
+    ctx = runtime.context  # read-only facts about this run; a node asks for it by adding the parameter
     today = dt.date.today()
     system = SystemMessage(INTAKE_SYSTEM_PROMPT.format(today=today))
     draft = extractor.invoke([system, *state.messages])
     # A cap stated without a currency is read in the traveler's policy currency.
-    policy_currency = policy_for(worker_in(state.tenant_id, state.traveler_id), today, POLICY_GROUPS).currency
+    policy_currency = policy_for(worker_in(ctx.tenant_id, ctx.traveler_id), today, POLICY_GROUPS).currency
     request, problems = finalize(draft, today=today, default_currency=policy_currency)
     # A new request invalidates everything derived from the previous one.
     # SHORTCUT: approval and booking_ref are not reset here; that belongs to the approval build,
     # where a changed request must also void a pending approval.
     if request:
-        event = _record(state, "request_captured", request=request.model_dump_json())
+        event = _record(ctx, "request_captured", request=request.model_dump_json())
     else:
-        event = _record(state, "clarification_requested", problems="; ".join(problems))
+        event = _record(ctx, "clarification_requested", problems="; ".join(problems))
     return {"request": request, "problems": problems, "offers": [], "verdicts": [], "search_note": None, "audit": event}
 
 
@@ -97,8 +98,9 @@ def clarify(state: TripState) -> dict:
     return {"messages": [AIMessage("Before I search, I need: " + "; ".join(state.problems) + ".")]}
 
 
-def planner(state: TripState) -> dict:
+def planner(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     """Deterministic: search the vendor with the validated request, rank, then cut."""
+    ctx = runtime.context
     req = state.request
     try:
         result = vendor.search(
@@ -113,7 +115,7 @@ def planner(state: TripState) -> dict:
             cabin=req.cabin,
         )
     except VendorError:
-        event = _record(state, "offers_searched", vendor="duffel", outcome="vendor unavailable")
+        event = _record(ctx, "offers_searched", vendor="duffel", outcome="vendor unavailable")
         return {"offers": [], "search_note": "The flight search is unavailable right now.", "audit": event}
 
     offers = list(result.offers)  # cheapest first
@@ -127,7 +129,7 @@ def planner(state: TripState) -> dict:
     # The whole ranked pool goes to the policy check; the cut to SHOW happens after it,
     # so blocked offers cannot crowd out a bookable one further down the list.
     event = _record(
-        state,
+        ctx,
         "offers_searched",
         vendor="duffel",
         returned=len(offers),
@@ -144,20 +146,21 @@ def no_results(state: TripState) -> dict:
     return {"messages": [AIMessage(text)]}
 
 
-def policy_check(state: TripState) -> dict:
+def policy_check(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     """Deterministic: code, not the model, says what is in policy and what approval it needs.
 
     Rules on the whole pool, drops what policy blocks outright, then keeps the first SHOW.
     """
+    ctx = runtime.context
     today = dt.date.today()
-    group = policy_for(worker_in(state.tenant_id, state.traveler_id), today, POLICY_GROUPS)
+    group = policy_for(worker_in(ctx.tenant_id, ctx.traveler_id), today, POLICY_GROUPS)
     ruled = [(o, evaluate(o, group, booked_on=today)) for o in state.offers]
     bookable = [(o, v) for o, v in ruled if v.bookable][:SHOW]
     note = state.search_note
     if not bookable and ruled:
         note = "; ".join(filter(None, [note, f"all {len(ruled)} options are blocked by travel policy"]))
     event = _record(
-        state,
+        ctx,
         "policy_evaluated",
         subject_id=group.policy_id,
         policy_effective_from=group.effective_from,
@@ -184,7 +187,7 @@ def after_policy(state: TripState) -> Literal["no_results", "__end__"]:
 
 
 # ------------------------------------------------------------------- graph
-builder = StateGraph(TripState)
+builder = StateGraph(TripState, context_schema=CallerContext)
 builder.add_node("intake", intake)
 builder.add_node("clarify", clarify)
 builder.add_node("planner", planner)
@@ -216,15 +219,12 @@ if __name__ == "__main__":
         w = WORKERS[traveler_id]
         print(f"\n=== {w.name} ({w.job_title}): {text}")
         # stream_mode="updates": one item per node, showing only what that node changed.
-        state_in = {
-            "tenant_id": w.tenant_id,
-            "traveler_id": traveler_id,
-            "trip_id": f"trip_{uuid.uuid4().hex[:8]}",
-            "messages": [HumanMessage(text)],
-        }
+        state_in = {"messages": [HumanMessage(text)]}
+        # Context: who is signed in and which trip this is. Nodes can read it; nothing can change it.
+        context = CallerContext(tenant_id=w.tenant_id, traveler_id=traveler_id, trip_id=f"trip_{uuid.uuid4().hex[:8]}")
         # metadata lands on the LangSmith trace, so runs can be filtered (and later access-controlled) by tenant.
         config = {"metadata": {"tenant_id": w.tenant_id}}
-        for update in graph.stream(state_in, config, stream_mode="updates"):
+        for update in graph.stream(state_in, config, context=context, stream_mode="updates"):
             for node, change in update.items():
                 print(f"[{node}]")
                 if "request" in change:
