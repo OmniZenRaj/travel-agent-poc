@@ -23,6 +23,7 @@ Corporate travel agent POC to learn the Workday Agent Factory stack (LangChain v
 ## Running
 - `uv run python <file>` (deactivate the JevZen venv first). Debug with VS Code "Debug current file" (loads `.env`).
 - `uv run pytest -q` runs the Python tests (`tests/`). Run them before every commit.
+- `uv run langgraph dev` serves the graphs in `langgraph.json` (`trip_workflow`, `agent`) on port 2024 and opens LangSmith Studio in the browser (use Chrome; Safari blocks the local connection). Both graphs need a run context: tenant_id, traveler_id, trip_id.
 - `cd web && npm run dev` runs the UI. `npm run build` (tsc + vite) and `npm run lint` (oxlint) must pass before a commit.
 
 ## Layout

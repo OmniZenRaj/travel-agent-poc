@@ -17,3 +17,6 @@ wheels/
 
 # Session memory files
 temp/
+
+# LangGraph dev server local state (Studio)
+.langgraph_api/

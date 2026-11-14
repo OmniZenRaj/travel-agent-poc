@@ -1,0 +1,8 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "trip_workflow": "./trip_workflow.py:graph",
+    "agent": "./agent.py:agent"
+  },
+  "env": ".env"
+}
