@@ -59,6 +59,13 @@ class TripState(BaseModel):
     audit: Annotated[list[AuditEvent], operator.add] = Field(default_factory=list)
 
 
+class TripInput(BaseModel):
+    """What a caller may send: messages, and nothing else. Without this the graph would accept its
+    whole state as input, so a caller could supply its own offers, verdicts or approval."""
+
+    messages: Annotated[list[AnyMessage], add_messages]  # required; an empty list is handled by intake
+
+
 def _record(ctx: CallerContext, event_type: AuditEventType, subject_id: str | None = None, **detail: object) -> list[AuditEvent]:
     """One audit event: By = the agent's delegate identity, On behalf of = the traveler."""
     actor = delegate_actor(ctx.tenant_id, ctx.traveler_id)
@@ -79,7 +86,13 @@ def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     ctx = runtime.context  # read-only facts about this run; a node asks for it by adding the parameter
     today = dt.date.today()
     system = SystemMessage(INTAKE_SYSTEM_PROMPT.format(today=today))
-    draft = extractor.invoke([system, *state.messages])
+    # Models require the conversation to start with the traveler. Drop anything before the first
+    # human message; with no human message at all there is nothing to extract, so skip the model.
+    first_human = next((i for i, m in enumerate(state.messages) if isinstance(m, HumanMessage)), None)
+    if first_human is None:
+        draft = TripDraft()
+    else:
+        draft = extractor.invoke([system, *state.messages[first_human:]])
     # A cap stated without a currency is read in the traveler's policy currency.
     policy_currency = policy_for(worker_in(ctx.tenant_id, ctx.traveler_id), today, POLICY_GROUPS).currency
     request, problems = finalize(draft, today=today, default_currency=policy_currency)
@@ -187,7 +200,7 @@ def after_policy(state: TripState) -> Literal["no_results", "__end__"]:
 
 
 # ------------------------------------------------------------------- graph
-builder = StateGraph(TripState, context_schema=CallerContext)
+builder = StateGraph(TripState, context_schema=CallerContext, input_schema=TripInput)
 builder.add_node("intake", intake)
 builder.add_node("clarify", clarify)
 builder.add_node("planner", planner)

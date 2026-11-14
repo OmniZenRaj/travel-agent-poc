@@ -43,6 +43,7 @@ from typing import Annotated, Literal, Self
 from pydantic import (
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
@@ -51,6 +52,22 @@ from pydantic import (
 )
 
 AirportCode = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]  # IATA
+
+
+def _date_from_parts(value: object) -> object:
+    """[2026, 12, 8] -> date(2026, 12, 8). Anything else is left for Pydantic to validate."""
+    if isinstance(value, (list, tuple)) and len(value) == 3 and all(type(part) is int for part in value):
+        return dt.date(*value)
+    return value
+
+
+# A calendar date held in graph state. Use it for every date on a model the graph stores.
+# SHORTCUT: the Agent Server reads checkpoints back in a JSON-friendly form in which a date is
+# [year, month, day], then validates the graph state from that; a plain dt.date fails there and the
+# thread's history becomes unreadable (HTTP 400 in Studio). Seen on langgraph 1.2.19 and 1.2.22.
+# Real fix: upstream, the JSON-friendly reader should give an ISO string like it does for datetime.
+# tests/test_trip_workflow_state.py fails if a stored model carries a date this does not cover.
+StateDate = Annotated[dt.date, BeforeValidator(_date_from_parts)]
 
 
 def _canonical(value: object) -> object:
@@ -637,8 +654,8 @@ class TripRequest(BaseModel):
 
     origin: str = Field(pattern=r"^[A-Z]{3}$")
     destination: str = Field(pattern=r"^[A-Z]{3}$")
-    date: dt.date
-    return_date: dt.date | None = None  # None = an explicit one-way (finalize enforces "explicit")
+    date: StateDate
+    return_date: StateDate | None = None  # None = an explicit one-way (finalize enforces "explicit")
     max_price: Decimal | None = Field(default=None, gt=0)  # cap on the itinerary total
     currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
     nonstop: NonstopPreference = "any"
@@ -1067,9 +1084,9 @@ class PolicyVerdict(BaseModel):
     policy_id: str
     # Replay inputs: which version of the rules ran, and on what date. With the stored offer,
     # policy.evaluate must reproduce this verdict exactly.
-    policy_effective_from: dt.date
+    policy_effective_from: StateDate
     rules_hash: str
-    evaluated_on: dt.date
+    evaluated_on: StateDate
     in_policy: bool
     reasons: tuple[str, ...] = ()
     action: ApprovalAction
