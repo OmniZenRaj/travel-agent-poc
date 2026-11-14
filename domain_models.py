@@ -4,6 +4,7 @@ No framework imports (LangChain, LangGraph, httpx): this file is the shared voca
 for adapters, policy, the graph and, later, the API contract.
 
 Sections (one per bounded context; split into files when one grows too large):
+  bases       Fact, BusinessObject, AgentSchema
   money       Money
   workday     Tenant, Worker, CostCenter, Budget, Worktags, AgentIdentity, Actor, CallerContext,
               TravelerContext  (Workday is system of record)
@@ -20,9 +21,11 @@ Sections (one per bounded context; split into files when one grows too large):
   expenses    SpendAuthorization, Receipt, CardTransaction, ExpenseLine, ExpenseReport
   audit       AuditEvent
 
-DDD notes: models with an *_id are entities; the rest are value objects. Every model is frozen and
-holds only immutable members (tuples, never dicts or lists): a change is a new version
-(model_copy(update=...)), which is what WOC snapshots rely on.
+Bases: every model inherits from one of three. BusinessObject is a record owned by a tenant (carries
+tenant_id); Fact is anything else immutable (offers, verdicts, money, rules); AgentSchema is what a
+language model reads or writes (every field described). All three are frozen and hold only immutable
+members (tuples, never dicts or lists): a change is a new version (model_copy(update=...)), which is
+what WOC snapshots rely on.
 Time: an instant (expiry, decision, booking) is a timezone-aware datetime. A local wall-clock time
 at a place (flight departure, car pick-up) stays naive and travels with its location.
 Tenancy: tenant_id is the Workday tenant (a customer has several: production, sandbox, ...). It is on
@@ -52,6 +55,7 @@ from pydantic import (
 )
 
 AirportCode = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]  # IATA
+TenantId = Annotated[str, StringConstraints(min_length=1, pattern=r"^[a-z0-9_]+$")]
 
 
 def _date_from_parts(value: object) -> object:
@@ -91,11 +95,46 @@ def content_hash(model: BaseModel, exclude: set[str] | None = None) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-# ------------------------------------------------------------------- money
-class Money(BaseModel):
-    """Amount + currency travel together. Decimal, never float."""
+# ------------------------------------------------------------------- bases
+# Every model in this file inherits from exactly one of these three. They hold configuration and
+# common fields only, no behaviour. tests/test_domain_bases.py checks the rules below.
+class Fact(BaseModel):
+    """Something that was true when it was made and never changes: an offer, a verdict, an amount,
+    a rule. Frozen; a change is a new Fact (model_copy(update=...))."""
 
     model_config = ConfigDict(frozen=True)
+
+
+class BusinessObject(BaseModel):
+    """A record that belongs to one Workday tenant (Workday's term for a stored kind of thing:
+    Worker, Expense Report). Frozen like a Fact, and always carries the tenant it belongs to.
+    Any model with a tenant_id must be one of these.
+    SHORTCUT: no entry moment / entered-by yet; add them here, once, when records are first stored."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tenant_id: TenantId
+
+
+class AgentSchema(BaseModel):
+    """What a language model reads or writes: structured output, tool arguments, tool results.
+    The model sees the field names and descriptions, so every field must have a description.
+    Never carries identity (tenant and traveler come from CallerContext), and what a model writes
+    is a draft that code checks before use."""
+
+    model_config = ConfigDict(frozen=True)
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: object) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        missing = [name for name, field in cls.model_fields.items() if not field.description]
+        if missing:
+            raise TypeError(f"{cls.__name__}: fields a model reads need a description: {', '.join(missing)}")
+
+
+# ------------------------------------------------------------------- money
+class Money(Fact):
+    """Amount + currency travel together. Decimal, never float."""
 
     amount: Decimal
     currency: str = Field(pattern=r"^[A-Z]{3}$")
@@ -108,18 +147,14 @@ class Money(BaseModel):
 # Read-only copies of Workday-owned data. In the POC these come from seed data; in production
 # from Workday APIs. Field choice follows what Workday travel policy groups can match on
 # (users, departments, legal entities, cost centres, offices, job titles, countries, worker types).
-TenantId = Annotated[str, StringConstraints(min_length=1, pattern=r"^[a-z0-9_]+$")]
 # Workday tenant types. A sandbox is a copy of production used for testing.
 TenantKind = Literal["production", "sandbox", "sandbox_preview", "implementation"]
 
 
-class Tenant(BaseModel):
+class Tenant(BusinessObject):
     """One Workday tenant: the isolation boundary. A customer has several (production, sandbox, ...),
     so this is not the customer. Everything the agent reads or stores belongs to exactly one tenant."""
 
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
     customer: str
     kind: TenantKind
 
@@ -132,10 +167,7 @@ class Tenant(BaseModel):
 WorkerType = Literal["employee", "contingent_worker"]
 
 
-class Worker(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
+class Worker(BusinessObject):
     worker_id: str
     name: str
     email: str
@@ -150,10 +182,7 @@ class Worker(BaseModel):
     home_airport: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
 
 
-class CostCenter(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
+class CostCenter(BusinessObject):
     cost_center_id: str
     name: str
     manager_id: str  # approves spend against this cost center
@@ -167,7 +196,7 @@ class StaleBudget(Exception):
     """The budget changed since it was read; re-read and try again."""
 
 
-class Budget(BaseModel):
+class Budget(BusinessObject):
     """A cost center's travel budget for one fiscal period.
 
     reserved  = set aside for a booking that is approved or in flight, not yet confirmed
@@ -178,9 +207,6 @@ class Budget(BaseModel):
     someone else got there first (the same If-Match idea as WOC, applied to money).
     """
 
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
     cost_center_id: str
     period_start: dt.date
     period_end: dt.date
@@ -227,10 +253,8 @@ class Budget(BaseModel):
         return self.model_copy(update=update)
 
 
-class Worktags(BaseModel):
+class Worktags(Fact):
     """Workday's accounting dimensions on a transaction. Cost center is the one we enforce."""
-
-    model_config = ConfigDict(frozen=True)
 
     cost_center_id: str
     project: str | None = None
@@ -242,7 +266,7 @@ class Worktags(BaseModel):
 AgentMode = Literal["delegate", "ambient"]
 
 
-class AgentIdentity(BaseModel):
+class AgentIdentity(BusinessObject):
     """The agent's own account in one tenant: Workday's Agent System User (ASU).
 
     Workday creates one per execution mode when the agent is registered in a tenant's Agent System
@@ -251,9 +275,6 @@ class AgentIdentity(BaseModel):
     SHORTCUT: no credentials here; in production the identity is an OAuth client held by Workday.
     """
 
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
     agent_id: str  # the ASU's id; what Actor.actor_id holds when kind == "agent"
     name: str
     mode: AgentMode
@@ -262,11 +283,9 @@ class AgentIdentity(BaseModel):
 ActorKind = Literal["worker", "agent", "system"]
 
 
-class Actor(BaseModel):
+class Actor(Fact):
     """Who did something. Agents are first-class actors (Workday registers them in the Agent
     System of Record) and always act on behalf of a worker."""
-
-    model_config = ConfigDict(frozen=True)
 
     kind: ActorKind
     actor_id: str  # Worker.worker_id, or the registered agent's id
@@ -279,7 +298,7 @@ class Actor(BaseModel):
         return self
 
 
-class CallerContext(BaseModel):
+class CallerContext(Fact):
     """The authenticated caller and their scope: tenant, signed-in traveler, and the trip this run is for.
 
     Built by the server from the login session and fixed for the whole run. It is LangGraph's run
@@ -288,17 +307,13 @@ class CallerContext(BaseModel):
     or act as someone else.
     """
 
-    model_config = ConfigDict(frozen=True)
-
     tenant_id: TenantId
     traveler_id: str  # Worker.worker_id of the signed-in user
     trip_id: str
 
 
-class TravelerContext(BaseModel):
+class TravelerContext(Fact):
     """What an agent needs to know about the traveler to plan a trip. No documents, no contact details."""
-
-    model_config = ConfigDict(frozen=True)
 
     name: str
     job_title: str
@@ -319,18 +334,14 @@ TravelDocumentType = Literal["passport", "known_traveler_number", "redress_numbe
 LoyaltyKind = Literal["airline", "hotel", "car"]
 
 
-class TravelDocument(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class TravelDocument(Fact):
     document_type: TravelDocumentType
     number: str
     issuing_country: str = Field(pattern=r"^[A-Z]{2}$")
     expires_on: dt.date | None = None
 
 
-class LoyaltyProgram(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class LoyaltyProgram(Fact):
     kind: LoyaltyKind
     supplier_code: str  # airline IATA code, hotel chain code, or car company code
     member_number: str
@@ -340,19 +351,15 @@ BedType = Literal["king", "queen", "double", "twin"]
 HotelAmenity = Literal["breakfast", "fitness_center", "wifi", "parking", "pool", "airport_shuttle", "restaurant"]
 
 
-class HotelPreferences(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class HotelPreferences(Fact):
     bed_type: BedType | None = None
     amenities: tuple[HotelAmenity, ...] = ()  # wished for, not required
     preferred_chains: tuple[str, ...] = ()  # hotel chain codes
 
 
-class TravelerPreferences(BaseModel):
+class TravelerPreferences(Fact):
     """Soft constraints: they affect ranking and fill in what a request leaves unsaid.
     They never change what policy allows."""
-
-    model_config = ConfigDict(frozen=True)
 
     home_base: str | None = None  # city the traveler starts from, e.g. "Vancouver, BC"
     preferred_airports: tuple[AirportCode, ...] = ()  # near home base, most preferred first
@@ -365,20 +372,16 @@ class TravelerPreferences(BaseModel):
     latest_arrival: dt.time | None = None
 
 
-class PaymentMethodRef(BaseModel):
+class PaymentMethodRef(Fact):
     """A pointer to a payment method held elsewhere. Card numbers never enter this system."""
-
-    model_config = ConfigDict(frozen=True)
 
     payment_method_id: str
     kind: Literal["corporate_card", "central_bill", "personal_card"]
     last4: str | None = Field(default=None, pattern=r"^\d{4}$")
 
 
-class TravelerProfile(BaseModel):
+class TravelerProfile(Fact):
     """Identity as it must appear on a ticket, plus preferences. One per Worker."""
-
-    model_config = ConfigDict(frozen=True)
 
     worker_id: str
     legal_given_name: str  # must match the travel document
@@ -415,14 +418,12 @@ def parse_duration_hours(duration: str) -> Decimal:
     return Decimal(days * 24 * 60 + hours * 60 + minutes) / 60
 
 
-class Baggage(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class Baggage(Fact):
     kind: Literal["checked", "carry_on"]
     quantity: int = Field(ge=0)
 
 
-class HoldTerms(BaseModel):
+class HoldTerms(Fact):
     """What the vendor offers if we hold instead of paying now (Duffel: payment_requirements).
 
     Three cases, and the approval window depends on which one applies:
@@ -430,8 +431,6 @@ class HoldTerms(BaseModel):
       held, price_guarantee_expires_at    seat AND price are safe until the earlier deadline
       held, no price guarantee            the seat is safe until payment_required_by; the price is not
     """
-
-    model_config = ConfigDict(frozen=True)
 
     requires_instant_payment: bool
     price_guarantee_expires_at: AwareDatetime | None = None
@@ -442,10 +441,8 @@ class HoldTerms(BaseModel):
         return not self.requires_instant_payment and self.payment_required_by is not None
 
 
-class FlightSegment(BaseModel):
+class FlightSegment(Fact):
     """One takeoff and landing. A nonstop leg has one segment."""
-
-    model_config = ConfigDict(frozen=True)
 
     origin: str
     destination: str
@@ -460,10 +457,8 @@ class FlightSegment(BaseModel):
     baggage: tuple[Baggage, ...] = ()  # included allowance; part of what the approver approves
 
 
-class FlightLeg(BaseModel):
+class FlightLeg(Fact):
     """One direction of travel (a Duffel "slice"): outbound or return."""
-
-    model_config = ConfigDict(frozen=True)
 
     origin: str
     destination: str
@@ -497,13 +492,11 @@ class FlightLeg(BaseModel):
         return parse_duration_hours(self.duration)
 
 
-class FlightOffer(BaseModel):
+class FlightOffer(Fact):
     """One priced offer, normalized across vendors. Frozen: an offer is a snapshot (WOC).
 
     price is the total for the whole itinerary (both legs on a round trip).
     """
-
-    model_config = ConfigDict(frozen=True)
 
     offer_id: str
     vendor: str
@@ -550,10 +543,8 @@ class FlightOffer(BaseModel):
         return f"{self.airline} {self.price} {self.currency}  {legs}"
 
 
-class AirlineCredit(BaseModel):
+class AirlineCredit(Fact):
     """Value left on an unused or cancelled ticket, usable on a later booking with that airline."""
-
-    model_config = ConfigDict(frozen=True)
 
     credit_id: str
     worker_id: str
@@ -564,10 +555,8 @@ class AirlineCredit(BaseModel):
 
 
 # ----------------------------------------------------------------- lodging
-class HotelOffer(BaseModel):
+class HotelOffer(Fact):
     """One priced room for a stay. Frozen snapshot, like FlightOffer."""
-
-    model_config = ConfigDict(frozen=True)
 
     offer_id: str
     vendor: str
@@ -605,9 +594,7 @@ CarCategory = Literal["mini", "economy", "compact", "mid_size", "standard", "ful
 CarEngineType = Literal["petrol", "diesel", "hybrid", "electric"]
 
 
-class CarOffer(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class CarOffer(Fact):
     offer_id: str
     vendor: str
     supplier: str  # rental company
@@ -633,7 +620,7 @@ class CarOffer(BaseModel):
 NonstopPreference = Literal["require", "prefer", "any"]
 
 
-class TripDraft(BaseModel):
+class TripDraft(AgentSchema):
     """LLM-facing: every field optional, so the model can say "not stated" instead of guessing."""
 
     origin: str | None = Field(default=None, description="IATA airport code, e.g. YVR")
@@ -647,10 +634,8 @@ class TripDraft(BaseModel):
     cabin: CabinClass | None = Field(default=None, description="Cabin the traveler asked for")
 
 
-class TripRequest(BaseModel):
+class TripRequest(Fact):
     """Code-facing: complete and validated. Nothing downstream runs on a draft."""
-
-    model_config = ConfigDict(frozen=True)
 
     origin: str = Field(pattern=r"^[A-Z]{3}$")
     destination: str = Field(pattern=r"^[A-Z]{3}$")
@@ -673,9 +658,7 @@ class TripRequest(BaseModel):
         return self
 
 
-class HotelRequest(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class HotelRequest(Fact):
     city: str
     check_in: dt.date
     check_out: dt.date
@@ -689,9 +672,7 @@ class HotelRequest(BaseModel):
         return self
 
 
-class CarRequest(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class CarRequest(Fact):
     pickup_location: str
     dropoff_location: str | None = None  # None = return to the pickup location
     pickup_at: dt.datetime
@@ -699,7 +680,7 @@ class CarRequest(BaseModel):
     category: CarCategory | None = None
 
 
-class TripPlanDraft(BaseModel):
+class TripPlanDraft(AgentSchema):
     """LLM-facing, trip level: what the traveler said about the whole trip. Every field optional.
 
     "I need to book a trip to Las Vegas October 12-15" fills destination_city and both dates and
@@ -720,15 +701,13 @@ class TripPlanDraft(BaseModel):
     cabin: CabinClass | None = Field(default=None, description="Cabin the traveler asked for")
 
 
-class TripPlanRequest(BaseModel):
+class TripPlanRequest(Fact):
     """Code-facing, trip level: destination and dates, with airports already resolved
     (from what the traveler said, else from their profile). The traveler confirms this before any search.
 
     The flight and hotel requests are derived from it, so the two can never disagree on dates.
     When this is wired in, TripRequest becomes the per-route flight request it already is in practice.
     """
-
-    model_config = ConfigDict(frozen=True)
 
     destination_city: str
     origin_airports: tuple[AirportCode, ...] = Field(min_length=1)  # most preferred first
@@ -784,16 +763,13 @@ class TripPlanRequest(BaseModel):
 TripStatus = Literal["draft", "awaiting_approval", "approved", "booked", "in_progress", "completed", "cancelled"]
 
 
-class Trip(BaseModel):
+class Trip(BusinessObject):
     """Aggregate root: the unit a traveler, an approver and Workday Expenses all refer to.
 
     SHORTCUT: one flight request per trip (a round trip or a one-way). Real fix for multi-city:
     a tuple of flight requests.
     """
 
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
     trip_id: str
     traveler_id: str  # Worker.worker_id
     booked_by: Actor  # the traveler, a travel arranger, or the agent on their behalf
@@ -812,10 +788,8 @@ class Trip(BaseModel):
 _BOOKING_TYPE_OF: dict[type, str] = {FlightOffer: "air", HotelOffer: "hotel", CarOffer: "car"}
 
 
-class ItineraryItem(BaseModel):
+class ItineraryItem(Fact):
     """One bookable thing on a trip. `offer.offer_id` identifies what was quoted."""
-
-    model_config = ConfigDict(frozen=True)
 
     item_id: str
     booking_type: BookingType
@@ -834,11 +808,9 @@ class ItineraryItem(BaseModel):
         return self.offer.total
 
 
-class Itinerary(BaseModel):
+class Itinerary(Fact):
     """Everything on a trip at one version. A change produces version + 1, never an edit in place,
     so an approval always points at exactly what was approved."""
-
-    model_config = ConfigDict(frozen=True)
 
     itinerary_id: str
     trip_id: str
@@ -872,13 +844,11 @@ ItineraryChangeKind = Literal["add_item", "remove_item", "replace_item", "cancel
 ItineraryChangeStatus = Literal["proposed", "awaiting_approval", "applied", "rejected", "failed"]
 
 
-class ItineraryChange(BaseModel):
+class ItineraryChange(Fact):
     """A requested change after booking (add a stop, extend, move the return, add a car).
 
     One traveler message can produce several changes; they are applied together as one new version.
     """
-
-    model_config = ConfigDict(frozen=True)
 
     change_id: str
     itinerary_id: str
@@ -918,43 +888,33 @@ FareBenchmark = Literal["lowest_fare", "median_fare", "lowest_logical_fare"]
 TicketFlexibility = Literal["any", "full_only", "partial_only"]
 
 
-class ApprovalRule(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class ApprovalRule(Fact):
     booking_type: BookingType = "air"
     in_policy: ApprovalAction = "none"
     out_of_policy: ApprovalAction = "hard"
 
 
-class CabinByDuration(BaseModel):
+class CabinByDuration(Fact):
     """Highest cabin allowed once a leg is at least min_hours long."""
-
-    model_config = ConfigDict(frozen=True)
 
     min_hours: Decimal = Field(ge=0)
     cabin: CabinClass
 
 
-class DynamicBudget(BaseModel):
+class DynamicBudget(Fact):
     """Workday "Dynamic Flight Budget": cap relative to what the market offers for this search."""
-
-    model_config = ConfigDict(frozen=True)
 
     benchmark: FareBenchmark
     percent_over: Decimal = Field(ge=0)  # e.g. 20 = up to 20% above the benchmark
 
 
-class PriceCapByDuration(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class PriceCapByDuration(Fact):
     min_hours: Decimal = Field(ge=0)
     max_price: Decimal = Field(gt=0)  # in the policy group's currency
 
 
-class FlightRules(BaseModel):
+class FlightRules(Fact):
     """Flight rules for one scope (domestic or international)."""
-
-    model_config = ConfigDict(frozen=True)
 
     allow_basic_economy: bool = True
     highest_cabin: CabinClass = "economy"
@@ -968,17 +928,13 @@ class FlightRules(BaseModel):
     out_of_policy_action: ApprovalAction | None = None  # None = use the group's air rule
 
 
-class CityRateCap(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class CityRateCap(Fact):
     city: str
     max_nightly_rate: Decimal = Field(gt=0)
 
 
-class HotelRules(BaseModel):
+class HotelRules(Fact):
     """Ours: Workday's public policy page documents approval actions for hotels but no rate rules."""
-
-    model_config = ConfigDict(frozen=True)
 
     max_nightly_rate: Decimal | None = Field(default=None, gt=0)  # policy group currency, before tax
     max_nightly_rate_by_city: tuple[CityRateCap, ...] = ()  # high-cost cities override the default
@@ -986,10 +942,8 @@ class HotelRules(BaseModel):
     out_of_policy_action: ApprovalAction | None = None
 
 
-class CarRules(BaseModel):
+class CarRules(Fact):
     """Follows Workday's car policy: blocked categories and engine types, and a daily price cap."""
-
-    model_config = ConfigDict(frozen=True)
 
     categories_not_allowed: tuple[CarCategory, ...] = ()
     engine_types_not_allowed: tuple[CarEngineType, ...] = ()
@@ -997,20 +951,16 @@ class CarRules(BaseModel):
     out_of_policy_action: ApprovalAction | None = None
 
 
-class SupplierRule(BaseModel):
+class SupplierRule(Fact):
     """Preferred suppliers rank first; restricted suppliers are out of policy."""
-
-    model_config = ConfigDict(frozen=True)
 
     booking_type: BookingType
     supplier_code: str
     status: Literal["preferred", "restricted"]
 
 
-class PolicyMembers(BaseModel):
+class PolicyMembers(Fact):
     """Who a policy group applies to. A worker matches if ANY list matches."""
-
-    model_config = ConfigDict(frozen=True)
 
     worker_ids: tuple[str, ...] = ()
     supervisory_orgs: tuple[str, ...] = ()
@@ -1034,12 +984,9 @@ class PolicyMembers(BaseModel):
         )
 
 
-class TravelPolicyGroup(BaseModel):
+class TravelPolicyGroup(BusinessObject):
     """One Workday travel policy group. DEFAULT applies to anyone not in another group."""
 
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
     policy_id: str
     name: str
     parent_id: str | None = None  # group it inherits from
@@ -1075,10 +1022,8 @@ class TravelPolicyGroup(BaseModel):
         return content_hash(self)
 
 
-class PolicyVerdict(BaseModel):
+class PolicyVerdict(Fact):
     """Code's ruling on one offer: in or out, why, and what approval that triggers."""
-
-    model_config = ConfigDict(frozen=True)
 
     offer_id: str
     policy_id: str
@@ -1110,10 +1055,8 @@ class PolicyVerdict(BaseModel):
 PolicyExceptionStatus = Literal["requested", "approved", "denied"]
 
 
-class PolicyException(BaseModel):
+class PolicyException(Fact):
     """A traveler's request to book something out of policy, with their justification."""
-
-    model_config = ConfigDict(frozen=True)
 
     exception_id: str
     trip_id: str
@@ -1124,17 +1067,15 @@ class PolicyException(BaseModel):
 
 
 # --------------------------------------------------------------------- WOC
-class VendorHold(BaseModel):
+class VendorHold(Fact):
     """A hold order actually placed with the vendor, with the deadlines the vendor gave back."""
-
-    model_config = ConfigDict(frozen=True)
 
     order_id: str
     payment_required_by: AwareDatetime  # the seat is released after this
     price_guarantee_expires_at: AwareDatetime | None = None  # None = seat held, price not guaranteed
 
 
-class ApprovalSnapshot(BaseModel):
+class ApprovalSnapshot(BusinessObject):
     """WOC: exactly what the human is asked to approve. Like an ETag that also expires.
 
     The window comes from the vendor, never from us:
@@ -1149,9 +1090,6 @@ class ApprovalSnapshot(BaseModel):
     snapshot_id doubles as the idempotency key for the booking commit.
     """
 
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
     snapshot_id: str
     trip_id: str
     offer_id: str
@@ -1188,12 +1126,10 @@ class ApprovalSnapshot(BaseModel):
         return self.hold is not None and (guaranteed is None or now >= guaranteed)
 
 
-class ApprovalDecision(BaseModel):
+class ApprovalDecision(BusinessObject):
     """An approver's answer. It names the content it approves (offer_hash), not just the request."""
 
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId  # the approver's tenant, from their session
+    # tenant_id (inherited): the approver's tenant, from their session
     snapshot_id: str
     offer_hash: str  # must equal ApprovalSnapshot.offer_hash
     approver_id: str  # Worker.worker_id, taken from the authenticated session, never from a payload
@@ -1207,12 +1143,9 @@ class ApprovalDecision(BaseModel):
 ApprovalRequestStatus = Literal["pending", "approved", "rejected", "expired", "cancelled", "consumed"]
 
 
-class ApprovalRequest(BaseModel):
+class ApprovalRequest(BusinessObject):
     """An approval routed to people (in production, a Workday business process step)."""
 
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
     request_id: str
     snapshot_id: str  # ApprovalSnapshot being approved
     traveler_id: str  # who the trip is for; may not approve their own trip
@@ -1325,13 +1258,10 @@ BOOKING_TRANSITIONS: dict[str, frozenset[str]] = {
 _NO_ORDER_YET = frozenset({"committing", "unknown", "failed"})
 
 
-class Booking(BaseModel):
+class Booking(BusinessObject):
     """One attempt to turn an approved snapshot into a vendor order, and its outcome.
     Workday's counterpart is the Travel Booking Record."""
 
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
     booking_id: str
     trip_id: str
     booking_type: BookingType = "air"
@@ -1361,12 +1291,9 @@ class Booking(BaseModel):
         return Booking.model_validate(self.model_dump() | changes | {"status": to})
 
 
-class Cancellation(BaseModel):
+class Cancellation(BusinessObject):
     """The undo for a Booking: what came back and what it cost."""
 
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
     cancellation_id: str
     booking_id: str
     requested_by: Actor
@@ -1390,13 +1317,10 @@ class Cancellation(BaseModel):
 SpendCommitmentStatus = Literal["reserved", "committed", "released", "expensed"]
 
 
-class SpendCommitment(BaseModel):
+class SpendCommitment(BusinessObject):
     """Budget set aside for one approved snapshot, so two trips cannot both spend the same money
     and Finance sees future spend immediately."""
 
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
     commitment_id: str
     cost_center_id: str
     budget_period_id: str  # Budget.period_id
@@ -1425,18 +1349,14 @@ SpendAuthorizationStatus = Literal["draft", "in_progress", "approved", "canceled
 ExpenseReportStatus = Literal["draft", "in_progress", "approved", "canceled"]
 
 
-class SpendAuthorizationLine(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class SpendAuthorizationLine(Fact):
     expense_item: str  # e.g. "Airfare"
     amount: Money
     memo: str | None = None
 
 
-class SpendAuthorization(BaseModel):
+class SpendAuthorization(Fact):
     """Workday's pre-trip approval of estimated spend; approving it commits budget."""
-
-    model_config = ConfigDict(frozen=True)
 
     spend_authorization_id: str
     worker_id: str
@@ -1454,9 +1374,7 @@ class SpendAuthorization(BaseModel):
 ReceiptSource = Literal["vendor", "card_feed", "upload", "email"]
 
 
-class Receipt(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class Receipt(Fact):
     receipt_id: str
     worker_id: str
     source: ReceiptSource
@@ -1467,10 +1385,8 @@ class Receipt(BaseModel):
     image_ref: str | None = None  # pointer to the stored image, never the image itself
 
 
-class CardTransaction(BaseModel):
+class CardTransaction(Fact):
     """A corporate card feed entry; Workday builds trips and expense lines from these."""
-
-    model_config = ConfigDict(frozen=True)
 
     transaction_id: str
     worker_id: str
@@ -1481,9 +1397,7 @@ class CardTransaction(BaseModel):
     booking_id: str | None = None  # matched Booking, if any
 
 
-class ExpenseLine(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class ExpenseLine(Fact):
     expense_item: str
     date: dt.date
     merchant: str
@@ -1494,9 +1408,7 @@ class ExpenseLine(BaseModel):
     card_transaction_id: str | None = None
 
 
-class ExpenseReport(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class ExpenseReport(Fact):
     expense_report_id: str
     worker_id: str
     trip_id: str
@@ -1524,12 +1436,9 @@ AuditEventType = Literal[
 ]
 
 
-class AuditEvent(BaseModel):
+class AuditEvent(BusinessObject):
     """Append-only record of who did what. Agent and human actions land in the same trail."""
 
-    model_config = ConfigDict(frozen=True)
-
-    tenant_id: TenantId
     event_id: str
     occurred_at: AwareDatetime
     actor: Actor
