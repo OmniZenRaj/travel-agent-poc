@@ -48,7 +48,7 @@ const verdict: PolicyVerdict = {
   offer_id: offer.offer_id,
   policy_id: 'DEFAULT',
   policy_effective_from: '2026-01-01',
-  rules_hash: 'sample',
+  rules_fingerprint: 'sample',
   evaluated_on: '2026-11-11',
   in_policy: true,
   reasons: [],

@@ -16,7 +16,7 @@ Corporate travel agent POC to learn the Workday Agent Factory stack (LangChain v
 ## Design principles
 - Thin AI layer: the LLM turns requests into structured constraints and explains trade-offs; deterministic code owns money, policy, budget and booking.
 - Human approves before any booking (LangGraph `interrupt()` + resume).
-- WOC (Windowed Optimistic Commit): quote -> hold -> approve snapshot -> revalidate -> commit. Approval stores an offer hash + expiry (like an ETag); commit is an If-Match that also fails if the window expired; every step has an undo.
+- WOC (Windowed Optimistic Commit): quote -> hold -> approve snapshot -> revalidate -> commit. Approval stores the offer's fingerprint (a hash of its content) + expiry (like an ETag); commit is an If-Match that also fails if the window expired; every step has an undo.
 - Vendor adapter: one interface per capability; vendors normalize to our models (e.g. Duffel has no price filter, so the adapter sorts by `total_amount` and cuts).
 - Policy as config, effective-dated, checked by code.
 

@@ -32,7 +32,7 @@ def test_in_policy_offer_gets_the_in_policy_action():
 def test_verdict_records_what_is_needed_to_replay_it():
     offer = make_offer(price="900", outbound=make_leg(cabin="business"))
     v = evaluate(offer, DEFAULT, booked_on=ON)
-    assert (v.policy_effective_from, v.evaluated_on, v.rules_hash) == (DEFAULT.effective_from, ON, DEFAULT.rules_hash)
+    assert (v.policy_effective_from, v.evaluated_on, v.rules_fingerprint) == (DEFAULT.effective_from, ON, DEFAULT.rules_fingerprint)
     assert evaluate(offer, DEFAULT, booked_on=v.evaluated_on) == v  # same inputs, same verdict
 
 

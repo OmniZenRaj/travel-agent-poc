@@ -89,20 +89,30 @@ def _canonical(value: object) -> object:
     return value
 
 
-def content_hash(model: BaseModel, exclude: set[str] | None = None) -> str:
-    """SHA-256 of a model's content in canonical form. `exclude` drops volatile top-level fields."""
+def fingerprint_of(model: BaseModel, exclude: set[str] | None = None) -> str:
+    """What identifies a piece of content: equal content gives an equal fingerprint, any change gives
+    a different one. SHA-256 of the model in canonical form. `exclude` drops volatile top-level fields."""
     body = _canonical(model.model_dump(mode="python", exclude=exclude))
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 # ------------------------------------------------------------------- bases
 # Every model in this file inherits from exactly one of these three. They hold configuration and
-# common fields only, no behaviour. tests/test_domain_bases.py checks the rules below.
+# common fields only; the one exception is Fact.fingerprint. tests/test_domain_bases.py checks the rules below.
 class Fact(BaseModel):
     """Something that was true when it was made and never changes: an offer, a verdict, an amount,
-    a rule. Frozen; a change is a new Fact (model_copy(update=...))."""
+    a rule. Frozen; a change is a new Fact (model_copy(update=...)).
+
+    A Fact has no identity apart from its content, so its fingerprint is its identity: what an
+    approval pins, what a re-quote is compared against (like an ETag). Derived, never stored on the
+    Fact itself. The one piece of behaviour on a base. A model overrides it to leave out fields
+    that do not change what the thing is (FlightOffer leaves out its time-limited wrapper)."""
 
     model_config = ConfigDict(frozen=True)
+
+    @property
+    def fingerprint(self) -> str:
+        return fingerprint_of(self)
 
 
 class BusinessObject(BaseModel):
@@ -513,11 +523,11 @@ class FlightOffer(Fact):
     expires_at: AwareDatetime  # how long this quote can be turned into an order
 
     @property
-    def content_hash(self) -> str:
+    def fingerprint(self) -> str:
         """What an approval pins: flights, segments, cabins, fare brand, baggage, refund and change
         terms, price and currency. Excludes the time-limited wrapper (offer_id, expires_at,
         hold_terms): a vendor re-quote of the same thing at the same price must still match."""
-        return content_hash(self, exclude={"offer_id", "expires_at", "hold_terms"})
+        return fingerprint_of(self, exclude={"offer_id", "expires_at", "hold_terms"})
 
     @property
     def total(self) -> Money:
@@ -1018,8 +1028,8 @@ class TravelPolicyGroup(BusinessObject):
         return next((r for r in self.approvals if r.booking_type == booking_type), default)
 
     @property
-    def rules_hash(self) -> str:
-        return content_hash(self)
+    def rules_fingerprint(self) -> str:
+        return fingerprint_of(self)
 
 
 class PolicyVerdict(Fact):
@@ -1030,7 +1040,7 @@ class PolicyVerdict(Fact):
     # Replay inputs: which version of the rules ran, and on what date. With the stored offer,
     # policy.evaluate must reproduce this verdict exactly.
     policy_effective_from: StateDate
-    rules_hash: str
+    rules_fingerprint: str
     evaluated_on: StateDate
     in_policy: bool
     reasons: tuple[str, ...] = ()
@@ -1093,7 +1103,7 @@ class ApprovalSnapshot(BusinessObject):
     snapshot_id: str
     trip_id: str
     offer_id: str
-    offer_hash: str  # FlightOffer.content_hash; commit is an If-Match on this
+    offer_fingerprint: str  # FlightOffer.fingerprint; commit is an If-Match on this
     total: Money
     verdict: PolicyVerdict
     expires_at: AwareDatetime  # the offer's own expiry
@@ -1127,11 +1137,11 @@ class ApprovalSnapshot(BusinessObject):
 
 
 class ApprovalDecision(BusinessObject):
-    """An approver's answer. It names the content it approves (offer_hash), not just the request."""
+    """An approver's answer. It names the content it approves (offer_fingerprint), not just the request."""
 
     # tenant_id (inherited): the approver's tenant, from their session
     snapshot_id: str
-    offer_hash: str  # must equal ApprovalSnapshot.offer_hash
+    offer_fingerprint: str  # must equal ApprovalSnapshot.offer_fingerprint
     approver_id: str  # Worker.worker_id, taken from the authenticated session, never from a payload
     approved: bool
     comment: str | None = None
@@ -1173,7 +1183,7 @@ class ApprovalRequest(BusinessObject):
             problems.append("request, snapshot and decision are not in the same tenant")
         if snapshot.snapshot_id != self.snapshot_id or decision.snapshot_id != self.snapshot_id:
             problems.append("decision is for a different snapshot")
-        if decision.offer_hash != snapshot.offer_hash:
+        if decision.offer_fingerprint != snapshot.offer_fingerprint:
             problems.append("decision approves different content than the snapshot holds")
         if decision.approver_id not in self.approver_ids:
             problems.append("approver is not on this request")

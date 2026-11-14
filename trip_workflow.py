@@ -177,7 +177,7 @@ def policy_check(state: TripState, runtime: Runtime[CallerContext]) -> dict:
         "policy_evaluated",
         subject_id=group.policy_id,
         policy_effective_from=group.effective_from,
-        rules_hash=group.rules_hash,
+        rules_fingerprint=group.rules_fingerprint,
         evaluated_on=today,
         ruled=len(ruled),
         bookable=sum(v.bookable for _, v in ruled),

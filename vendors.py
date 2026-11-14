@@ -236,7 +236,7 @@ if __name__ == "__main__":
     result = vendor.search("YVR", "YYZ", "2026-11-17", return_date="2026-11-20", max_price=Decimal("600"))
     print("skipped:", result.model_dump(exclude={"offers"}))
     for o in result.offers:
-        print(o.describe(), "|", o.content_hash[:12], "| hold:", o.hold_terms.model_dump(mode="json"))
+        print(o.describe(), "|", o.fingerprint[:12], "| hold:", o.hold_terms.model_dump(mode="json"))
     print("--- round trip YXS-YHZ, nonstop only")
     for o in vendor.search("YXS", "YHZ", "2026-11-17", return_date="2026-11-20", max_stops=0).offers:
         print(o.describe())

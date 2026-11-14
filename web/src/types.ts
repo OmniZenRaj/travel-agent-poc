@@ -72,7 +72,7 @@ export interface PolicyVerdict {
   offer_id: string;
   policy_id: string;
   policy_effective_from: string; // date
-  rules_hash: string;
+  rules_fingerprint: string;
   evaluated_on: string; // date
   in_policy: boolean;
   reasons: string[];

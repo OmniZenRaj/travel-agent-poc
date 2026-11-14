@@ -124,7 +124,7 @@ def test_fare_terms_and_hold_terms_are_kept():
 
 
 def test_fare_terms_change_the_hash_but_hold_terms_do_not():
-    base = normalize(raw_offer()).content_hash
+    base = normalize(raw_offer()).fingerprint
     pricier_refund = raw_offer()
     pricier_refund["conditions"]["refund_before_departure"]["penalty_amount"] = "150.00"
     no_bag = raw_offer()
@@ -132,9 +132,9 @@ def test_fare_terms_change_the_hash_but_hold_terms_do_not():
         seg["passengers"][0]["baggages"] = []
     later_deadline = raw_offer()
     later_deadline["payment_requirements"]["payment_required_by"] = "2026-11-14T00:00:00Z"
-    assert normalize(pricier_refund).content_hash != base
-    assert normalize(no_bag).content_hash != base
-    assert normalize(later_deadline).content_hash == base
+    assert normalize(pricier_refund).fingerprint != base
+    assert normalize(no_bag).fingerprint != base
+    assert normalize(later_deadline).fingerprint == base
 
 
 def test_missing_cabin_is_flagged_not_assumed():

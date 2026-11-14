@@ -44,3 +44,13 @@ def test_agent_schema_rejects_a_field_without_a_description():
 
         class Bad(AgentSchema):
             price: int
+
+
+def test_a_fact_is_identified_by_its_content():
+    from decimal import Decimal
+
+    from domain_models import Money
+
+    assert Money(amount=Decimal("253.990"), currency="USD").fingerprint == Money(amount=Decimal("253.99"), currency="USD").fingerprint
+    assert Money(amount=Decimal("253.99"), currency="USD").fingerprint != Money(amount=Decimal("253.99"), currency="CAD").fingerprint
+    assert "fingerprint" not in Money(amount=Decimal("1"), currency="USD").model_dump()

@@ -38,7 +38,7 @@ def verdict_for(offer_id="off_1"):
         offer_id=offer_id,
         policy_id="DEFAULT",
         policy_effective_from=dt.date(2026, 1, 1),
-        rules_hash="h",
+        rules_fingerprint="h",
         evaluated_on=NOW.date(),
         in_policy=True,
         action="hard",
@@ -51,7 +51,7 @@ def snapshot_for(offer, **kw):
         snapshot_id="snap_1",
         trip_id="t1",
         offer_id=offer.offer_id,
-        offer_hash=offer.content_hash,
+        offer_fingerprint=offer.fingerprint,
         total=offer.total,
         verdict=verdict_for(offer.offer_id),
         expires_at=offer.expires_at,
@@ -77,7 +77,7 @@ def decision_for(offer, **kw):
     base = dict(
         tenant_id=T,
         snapshot_id="snap_1",
-        offer_hash=offer.content_hash,
+        offer_fingerprint=offer.fingerprint,
         approver_id="W-1000",
         approved=True,
         decided_at=NOW + dt.timedelta(minutes=5),
@@ -89,7 +89,7 @@ def decision_for(offer, **kw):
 def test_hash_ignores_decimal_spelling_id_and_expiry():
     a = make_offer(price="253.99", offer_id="off_a")
     b = make_offer(price="253.990", offer_id="off_b", expires_at=NOW + dt.timedelta(hours=2))
-    assert a.content_hash == b.content_hash
+    assert a.fingerprint == b.fingerprint
 
 
 @pytest.mark.parametrize(
@@ -103,7 +103,7 @@ def test_hash_ignores_decimal_spelling_id_and_expiry():
     ],
 )
 def test_hash_changes_when_what_was_approved_changes(change):
-    assert make_offer().content_hash != make_offer(**change).content_hash
+    assert make_offer().fingerprint != make_offer(**change).fingerprint
 
 
 # ---- durations (F19)
@@ -142,7 +142,7 @@ def test_good_decision_has_no_problems(offer):
     "decision_change,expected",
     [
         (dict(approver_id="W-ANYONE"), "approver is not on this request"),
-        (dict(offer_hash="something else"), "decision approves different content than the snapshot holds"),
+        (dict(offer_fingerprint="something else"), "decision approves different content than the snapshot holds"),
         (dict(snapshot_id="snap_other"), "decision is for a different snapshot"),
         (dict(decided_at=NOW + dt.timedelta(minutes=25)), "decision arrived after respond_by"),
     ],
@@ -192,7 +192,7 @@ def test_snapshot_invariants(offer):
             snapshot_id="s",
             trip_id="t",
             offer_id="off_1",
-            offer_hash="h",
+            offer_fingerprint="h",
             total=USD("300"),
             verdict=verdict_for("off_OTHER"),
             expires_at=NOW,

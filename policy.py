@@ -114,7 +114,7 @@ def evaluate(offer: FlightOffer, group: TravelPolicyGroup, booked_on: dt.date) -
         offer_id=offer.offer_id,
         policy_id=group.policy_id,
         policy_effective_from=group.effective_from,
-        rules_hash=group.rules_hash,
+        rules_fingerprint=group.rules_fingerprint,
         evaluated_on=booked_on,
         in_policy=not reasons,
         reasons=tuple(reasons),
