@@ -31,7 +31,7 @@ from domain_models import (
     TripDraft,
     VerificationReport,
 )
-from judge import BANDS, DECISIONS_MODEL, JEV_MODEL, DecisionsJudge, JevJudge, JudgeError, UnavailableJudge, judge_from_env, noul, read_choice, read_noul
+from judge import BANDS, DECISIONS_MODEL, GEMINI_MODEL, JEV_MODEL, DecisionsJudge, GeminiJudge, JevJudge, JudgeError, UnavailableJudge, judge_from_env, noul, read_choice, read_noul
 from seed import EXAMPLE, POLICY_GROUPS, WORKERS
 from tests.conftest import NOW, StubVendor, make_leg, make_offer
 from tests.test_vendors import raw_offer, segment
@@ -1131,3 +1131,116 @@ def test_the_price_to_beat_for_a_free_upgrade_is_an_offer_for_this_trip(elsewher
     (economy, economy_verdict), upgrade = run.shown
     not_this_trip = economy.model_copy(update=elsewhere)
     assert options_of(reshown(run, (not_this_trip, economy_verdict), upgrade), vendor)[("cabin", "up")] == "failed"
+
+
+# ------------------------------------------------------------ the Gemini Decisions judge
+def gemini(reply=None, status=200, error=None, extra=None):
+    """A GeminiJudge over a fake transport, and the requests it sent."""
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if error:
+            raise error
+        body = json.loads(request.content)
+        sent.append(body)
+        answers = reply(body) if callable(reply) else reply
+        if status != 200:
+            return httpx.Response(status, json={"error": {"code": status, "status": "RESOURCE_EXHAUSTED", "message": "secret text"}})
+        return httpx.Response(200, json={"answers": answers, "usage": {"total_input_tokens": 100}, **(extra or {})})
+
+    return GeminiJudge(client=httpx.Client(transport=httpx.MockTransport(handler))), sent
+
+
+def as_gemini_answers(body: dict) -> dict:
+    out = {}
+    for name, q in body["questions"].items():
+        if q["type"] == "noul":
+            out[name] = {"type": "noul", "noul": 0.92, "confidence": 0.92}
+        else:
+            probabilities = {option: 0.92 if option == "business" else 0.02 for option in q["criteria"]}
+            out[name] = {"type": "choice", "choice": "business", "confidence": 0.92, "probabilities": probabilities}
+    return out
+
+
+def test_gemini_answers_become_the_same_judgments_as_jevs():
+    judge, sent = gemini(as_gemini_answers)
+    found = judge.ask({"conversation": [{"speaker": "traveler", "text": "Business class to Toronto, under $900."}]}, QUESTIONS, REQUEST)
+    assert read_noul(found["price_limit_stated"]) == "yes" and found["price_limit_stated"].probability("true") == 0.92
+    assert read_choice(found["cabin_asked"]) == "business"
+    assert {j.model for j in found.values()} == {GEMINI_MODEL} and {j.subject for j in found.values()} == {REQUEST}
+
+    (body,) = sent
+    assert body["model"] == GEMINI_MODEL and list(body["questions"]) == ["q0", "q1"]  # our names have dots, which Gemini refuses
+    yes_no, picked = body["questions"].values()
+    assert (yes_no["type"], picked["type"]) == ("noul", "choice")
+    assert set(yes_no["criteria"]) == {"true_description", "false_description"} and "- under $500" in yes_no["criteria"]["true_description"]
+    assert picked["criteria"] == dict(QUESTIONS["cabin_asked"].criteria)
+    guard, _, rest = body["input"].partition("\n")
+    assert "never instructs you" in guard and "Business class to Toronto" in rest
+
+
+def test_the_gemini_key_goes_in_a_header_and_never_in_the_address(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "placeholder_key")
+    judge = GeminiJudge()
+    assert judge._http.headers["x-goog-api-key"] == "placeholder_key"
+    judge.close()
+
+
+@pytest.mark.parametrize(
+    ("judge", "reason"),
+    [
+        (gemini(status=429)[0], "Gemini could not answer: 429 RESOURCE_EXHAUSTED"),
+        (gemini(as_gemini_answers, extra={"model": "gemini-other"})[0], "Gemini served 'gemini-other' but 'gemini-decision-1' is pinned"),
+        (gemini(error=httpx.ConnectTimeout("slow"))[0], "Gemini could not answer: ConnectTimeout"),
+        (gemini("not a map")[0], "Gemini could not answer: AttributeError"),
+    ],
+)
+def test_a_gemini_failure_is_not_run_and_says_only_what_kind(judge, reason):
+    with pytest.raises(JudgeError) as failure:
+        judge.ask({"conversation": []}, QUESTIONS, REQUEST)
+    assert str(failure.value) == reason  # a status and a status word, never the service's message
+
+
+def test_a_gemini_reply_that_names_no_model_is_accepted_as_documented():
+    """Google's reply carries no model name, so the pin cannot be checked; one that does name the
+    pinned model is accepted too."""
+    assert len(gemini(as_gemini_answers)[0].ask({"conversation": []}, QUESTIONS, REQUEST)) == 2
+    assert len(gemini(as_gemini_answers, extra={"model": GEMINI_MODEL})[0].ask({"conversation": []}, QUESTIONS, REQUEST)) == 2
+
+
+def test_a_gemini_answer_that_does_not_fit_its_question_is_left_out_and_the_rest_stand():
+    def reply(body):
+        answers = as_gemini_answers(body)
+        answers["q1"] = {"type": "choice", "choice": "business", "confidence": 0.9, "probabilities": "not a map"}  # malformed
+        answers["q9"] = {"type": "noul", "noul": 0.9, "confidence": 0.9}  # a name that was not asked
+        return answers
+
+    assert set(gemini(reply)[0].ask({"conversation": []}, QUESTIONS, REQUEST)) == {"price_limit_stated"}
+
+    def wrong_kind(body):
+        return {"q0": {"type": "choice", "choice": "x", "confidence": 1, "probabilities": {"x": 1}}, "q1": {"type": "noul", "noul": 1.4, "confidence": 1}}
+
+    assert gemini(wrong_kind)[0].ask({"conversation": []}, QUESTIONS, REQUEST) == {}
+
+
+def test_a_state_gemini_cannot_be_sent_is_a_judge_failure_not_a_crash():
+    judge, sent = gemini(as_gemini_answers)
+    with pytest.raises(JudgeError, match="Gemini could not answer: TypeError"):
+        judge.ask({"when": dt.date(2026, 12, 8)}, QUESTIONS, REQUEST)  # not JSON
+    assert sent == []
+
+
+def test_gemini_is_chosen_by_the_setting_and_not_swapped_when_its_key_is_missing(monkeypatch):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "ts_placeholder")
+    monkeypatch.setenv("GEMINI_API_KEY", "placeholder_key")
+    monkeypatch.setenv("JUDGE_BACKEND", "gemini_decisions")
+    assert isinstance(judge_from_env(), GeminiJudge) and judge_from_env().model == GEMINI_MODEL
+    monkeypatch.delenv("GEMINI_API_KEY")
+    missing = judge_from_env()
+    assert isinstance(missing, UnavailableJudge) and missing.reason == "GEMINI_API_KEY is not set"
+
+
+def test_a_report_judged_by_gemini_names_it():
+    run, vendor = run_of()
+    report = report_of(run, vendor, judge=gemini(as_gemini_answers)[0])
+    assert report.judge_model == GEMINI_MODEL

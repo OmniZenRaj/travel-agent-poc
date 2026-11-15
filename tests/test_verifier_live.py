@@ -1,8 +1,13 @@
-"""The verifier against the real services: Jev (TypeSafe) and Duffel test mode. Left out of the
+"""The verifier against the real services: a judge model and Duffel test mode. Left out of the
 default run; `uv run pytest -m live -s` runs these and prints what each judge answer was.
 
-There is no Jev sandbox, so this is the only place Jev's answers are tested. A failure here is a
-question to reword (and CATALOGUE_VERSION to bump), or a real limit of the model to record.
+The judge is the one JUDGE_BACKEND names (Jev when unset), so the same cases run against each:
+    JUDGE_BACKEND=openai_decisions uv run pytest -m live -s
+    JUDGE_BACKEND=gemini_decisions uv run pytest -m live -s
+The questions and the bands were written and set for Jev. There is no Jev sandbox, so this is the
+only place its answers are tested: a failure under Jev is a question to reword (and
+CATALOGUE_VERSION to bump), or a real limit of the model to record. A failure under another judge
+is a measurement of that judge, not a regression.
 """
 
 import datetime as dt
@@ -12,7 +17,7 @@ import pytest
 from dotenv import load_dotenv
 
 from domain_models import CabinByDuration, CallerContext, FlightRules, PolicyFacts, PriceCapByDuration, SearchResult
-from judge import JevJudge, read_noul
+from judge import UnavailableJudge, judge_from_env, read_noul
 from seed import EXAMPLE, POLICY_GROUPS
 from tests.conftest import StubVendor, make_leg, make_offer
 from tests.verifier_cases import CASES, NOW, TODAY
@@ -29,9 +34,12 @@ DEFAULT = next(g for g in POLICY_GROUPS if g.tenant_id == EXAMPLE and g.policy_i
 
 @pytest.fixture(scope="module")
 def judge():
-    jev = JevJudge()
-    yield jev
-    jev.close()
+    chosen = judge_from_env()
+    if isinstance(chosen, UnavailableJudge):
+        pytest.fail(f"no judge to test: {chosen.reason}")
+    print(f"\njudge: {chosen.model}")
+    yield chosen
+    chosen.close()
 
 
 # ------------------------------------------------------------ intake
