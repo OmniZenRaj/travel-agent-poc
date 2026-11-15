@@ -2,7 +2,9 @@ import {ApiError} from '../api/client';
 import {isBusy, SEND_TIMEOUT_MS} from '../api/trips';
 import type {TripView} from '../api/types';
 
-export type SendState = {error: string | null; draft: string};
+// 'working' is not a failure: the service is still busy and the trip will update by polling.
+export type Notice = {kind: 'working' | 'error'; text: string};
+export type SendState = {notice: Notice | null; draft: string};
 
 interface SendDeps {
   send: (text: string, signal: AbortSignal) => Promise<TripView>;
@@ -28,17 +30,17 @@ export function makeSendAction({send, apply, addOptimistic, onBusy}: SendDeps) {
     addOptimistic(text);
     try {
       apply(await send(text, AbortSignal.timeout(SEND_TIMEOUT_MS)));
-      return {error: null, draft: ''};
+      return {notice: null, draft: ''};
     } catch (error) {
       if (isBusy(error)) {
         onBusy();
-        return {error: BUSY, draft: text};
+        return {notice: {kind: 'working', text: BUSY}, draft: text};
       }
       if (isTimeout(error)) {
         onBusy();
-        return {error: TIMEOUT, draft: text};
+        return {notice: {kind: 'working', text: TIMEOUT}, draft: text};
       }
-      return {error: (error instanceof ApiError && error.detail) || FAILED, draft: text};
+      return {notice: {kind: 'error', text: (error instanceof ApiError && error.detail) || FAILED}, draft: text};
     } finally {
       inFlight = false;
     }

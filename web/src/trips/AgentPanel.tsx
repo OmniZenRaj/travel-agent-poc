@@ -21,7 +21,7 @@ const styles = {
   }),
 };
 
-const START: SendState = {error: null, draft: ''};
+const START: SendState = {notice: null, draft: ''};
 
 interface AgentPanelProps {
   view: TripView;

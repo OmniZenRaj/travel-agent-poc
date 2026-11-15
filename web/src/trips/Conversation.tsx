@@ -47,12 +47,20 @@ interface ConversationProps {
 }
 
 export function Conversation({turns, pendingText, working}: ConversationProps) {
-  // The reply is announced once, when the work ends (state adjusted during render, not in an effect).
+  // The reply is announced when the work ends with a new agent turn (state adjusted during render,
+  // not in an effect). A failed or timed-out send ends the work without one.
+  const agentTurns = turns.filter((turn) => turn.speaker === 'assistant').length;
   const [wasWorking, setWasWorking] = useState(working);
+  const [turnsAtStart, setTurnsAtStart] = useState(agentTurns);
   const [replied, setReplied] = useState(false);
   if (working !== wasWorking) {
     setWasWorking(working);
-    setReplied(!working);
+    if (working) {
+      setTurnsAtStart(agentTurns);
+      setReplied(false);
+    } else {
+      setReplied(agentTurns > turnsAtStart);
+    }
   }
 
   const lastAgent = turns.findLastIndex((turn) => turn.speaker === 'assistant');

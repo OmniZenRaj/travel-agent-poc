@@ -1,4 +1,4 @@
-import {useRef, type Ref} from 'react';
+import {useRef, useState, type Ref} from 'react';
 import {useFormStatus} from 'react-dom';
 import {PrimaryButton, SecondaryButton} from '@workday/canvas-kit-react/button';
 import {FormField} from '@workday/canvas-kit-react/form-field';
@@ -65,6 +65,15 @@ export function Composer({view, stage, owner, state, formAction}: ComposerProps)
   const sendRef = useRef<HTMLButtonElement>(null);
   const confirm = useModalModel({returnFocusRef: sendRef});
 
+  // A 'working' notice goes away once the trip has moved on: the service was seen busy and is no
+  // longer, or the agent has replied since the notice appeared.
+  const agentTurns = view.messages.filter((turn) => turn.speaker === 'assistant').length;
+  const [anchor, setAnchor] = useState({state, turns: agentTurns, sawBusy: view.busy});
+  if (anchor.state !== state) setAnchor({state, turns: agentTurns, sawBusy: view.busy});
+  else if (view.busy && !anchor.sawBusy) setAnchor({...anchor, sawBusy: true});
+  const settled = (anchor.sawBusy && !view.busy) || agentTurns > anchor.turns;
+  const notice = state.notice?.kind === 'working' && settled ? null : state.notice;
+
   if (!owner) {
     const name = view.names?.[view.owner_id] ?? view.owner_id;
     return <BodyText size="small">Only {name} can message about this trip</BodyText>;
@@ -81,7 +90,7 @@ export function Composer({view, stage, owner, state, formAction}: ComposerProps)
         </InformationHighlight>
       )}
       <form ref={formRef} action={formAction} className={styles.form}>
-        <FormField cs={styles.box} error={state.error ? 'error' : undefined}>
+        <FormField cs={styles.box} error={notice?.kind === 'error' ? 'error' : undefined}>
           <FormField.Label>Message to the travel agent</FormField.Label>
           <FormField.Input
             as={TextArea}
@@ -93,7 +102,8 @@ export function Composer({view, stage, owner, state, formAction}: ComposerProps)
             defaultValue={state.draft}
             disabled={view.busy}
           />
-          {state.error && <FormField.Hint role="alert">{state.error}</FormField.Hint>}
+          {notice?.kind === 'error' && <FormField.Hint role="alert">{notice.text}</FormField.Hint>}
+          {notice?.kind === 'working' && <FormField.Hint>{notice.text}</FormField.Hint>}
         </FormField>
         <SendButton busy={view.busy} onAsk={approvalPending ? confirm.events.show : null} buttonRef={sendRef} />
       </form>
