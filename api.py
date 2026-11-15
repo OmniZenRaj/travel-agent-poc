@@ -21,8 +21,10 @@ SHORTCUT: a request holds its thread for as long as the model takes, and the wor
 shared with reads. Real fix: runs on a queue with their own workers, and a streamed reply.
 """
 
+import json
 import logging
 import os
+import sys
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
@@ -31,7 +33,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from domain_models import CallerIdentity, TripList, TripView, Viewer
+from domain_models import CallerIdentity, Refusal, TripList, TripView, Viewer
 from records import RecordConflict, RecordsUnavailable, TripRecords
 from server_auth import MIN_SECRET_BYTES, SECRET_VARIABLE, TokenRefused, caller_from_token
 from trip_service import MAX_MESSAGE_CHARACTERS, Busy, Forbidden, InvalidRequest, NotFound, NotWaiting, TripService
@@ -131,31 +133,39 @@ def create_app(service: TripService | None = None, records: TripRecords | None =
 
     Service = Annotated[TripService, Depends(trips_of)]
 
-    @app.post("/trips", status_code=201)
+    def refusals(*statuses: int) -> dict[int | str, dict[str, Any]]:
+        """The error statuses a route can return, each with the body shape of `Refusal`. Every
+        signed-in route can answer 401, 413, 500 and 503; the others are named per route.
+        SHORTCUT: declaring 422 with `Refusal` replaces FastAPI's own validation-error shape in the
+        schema (a malformed body still gets that shape at runtime: a `detail` list). Real fix: one
+        refusal shape for both."""
+        return {status: {"model": Refusal} for status in (401, 413, 500, 503, *statuses)}
+
+    @app.post("/trips", status_code=201, responses=refusals())
     def open_trip(who: Caller, service: Service) -> TripView:
         return service.open_trip(who)
 
-    @app.get("/trips")
+    @app.get("/trips", responses=refusals())
     def my_trips(who: Caller, service: Service) -> TripList:
         return service.trip_list(who)
 
-    @app.get("/me")
+    @app.get("/me", responses=refusals())
     def me(who: Caller, service: Service) -> Viewer:
         return service.me(who)
 
-    @app.get("/trips/{trip_id}")
+    @app.get("/trips/{trip_id}", responses=refusals(404))
     def one_trip(trip_id: str, who: Caller, service: Service) -> TripView:
         return service.view(who, trip_id)
 
-    @app.post("/trips/{trip_id}/messages")
+    @app.post("/trips/{trip_id}/messages", responses=refusals(403, 404, 409, 422))
     def send_message(trip_id: str, body: MessageBody, who: Caller, service: Service) -> TripView:
         return service.send_message(who, trip_id, body.text)
 
-    @app.post("/trips/{trip_id}/answers")
+    @app.post("/trips/{trip_id}/answers", responses=refusals(404, 409, 422))
     def answer(trip_id: str, body: AnswerBody, who: Caller, service: Service) -> TripView:
         return service.answer(who, trip_id, body.pause_id, body.answer)
 
-    @app.get("/healthz")
+    @app.get("/healthz", responses={500: {"model": Refusal}, 503: {"model": Refusal}})
     def healthz(request: Request) -> dict[str, str]:
         request.app.state.records.recorded_events("healthcheck", "none")  # a round trip to the store
         return {"status": "ok"}
@@ -192,3 +202,10 @@ def create_app(service: TripService | None = None, records: TripRecords | None =
 
 
 app = create_app()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--openapi"]:
+        sys.stdout.write(json.dumps(create_app().openapi(), indent=2, sort_keys=True) + "\n")
+    else:
+        sys.exit("usage: uv run python api.py --openapi > web/openapi.json")

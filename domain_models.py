@@ -2012,6 +2012,12 @@ class Viewer(Fact):
     name: str
 
 
+class Refusal(Fact):
+    """The body of every error response from the web API: what the caller may be told."""
+
+    detail: str
+
+
 class TripList(Fact):
     """The caller's trips, and the approvals waiting for them (GET /trips)."""
 
