@@ -8,7 +8,7 @@ import {useSession} from './auth/session.tsx';
 import {PageHeader} from './layout/PageHeader.tsx';
 import {ScreenBoundary} from './layout/ScreenBoundary.tsx';
 import {TripListPage} from './trips/TripListPage.tsx';
-import {TripPagePlaceholder} from './trips/TripPagePlaceholder.tsx';
+import {TripPage} from './trips/TripPage.tsx';
 
 const styles = {
   main: createStyles({
@@ -52,7 +52,7 @@ export default function App() {
         path="/trips/:tripId"
         element={
           <Frame>
-            <TripPagePlaceholder />
+            <TripPage />
           </Frame>
         }
       />
