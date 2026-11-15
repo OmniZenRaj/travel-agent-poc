@@ -33,7 +33,8 @@ Corporate travel agent POC to learn the Workday Agent Factory stack (LangChain v
 - `uv run langgraph dev --config langgraph.auth.json` serves `trip_workflow` with authorization on (`server_auth.py`): every request needs `Authorization: Bearer <token>`, and `uv run python mint_token.py W-1001` prints one for a seed worker (signed with `AUTH_TOKEN_SECRET` in `.env`, 60 minutes at most). A client sends an answer to a pause with `multitask_strategy="reject"`, and must not send a `langsmith-trace` header. The plain `langgraph.json` has no authorization and is for Studio on your own machine only: its server lets any web page in your browser call it.
 - `uv run pytest -m live tests/test_server_auth_live.py` starts its own secured server and checks what it refuses.
 - `uv run langgraph dev` serves the graphs in `langgraph.json` (`trip_workflow`, `agent`) on port 2024 and opens LangSmith Studio in the browser (use Chrome; Safari blocks the local connection). Both graphs need a run context: tenant_id, user_id (the signed-in worker), trip_id.
-- `cd web && npm run dev` runs the UI. `npm run build` (tsc + vite) and `npm run lint` (oxlint) must pass before a commit.
+- `cd web && npm run dev` runs the UI on 5173 against the trip service on 8080 (start both). It has a dev-only sign-in page: the Vite server mints a token for a seed worker with `mint_token.py` (`web/dev/signIn.ts`), so the UI needs the same `.env` and Postgres as the service. `npm run build` (tsc + vite), `npm run lint` (oxlint) and `npm test` (Vitest) must pass before a commit.
+- `uv run python api.py --openapi > web/openapi.json` writes the service's OpenAPI contract; `cd web && npm run gen:api` turns it into `web/src/api/schema.d.ts` (the dev, build, lint and test scripts run it first). A Python test fails when the committed `web/openapi.json` is stale: regenerate it after changing an API model.
 
 ## Layout
 - `domain_models.py`: all Pydantic models, grouped by bounded context. Shared by the graph, adapters and tests. Don't add models elsewhere.
@@ -52,7 +53,7 @@ Corporate travel agent POC to learn the Workday Agent Factory stack (LangChain v
 - `trip_service.py`: everything a client may do with a trip: open one, list, view, send a message (owner only), answer the pause it is waiting at. It holds the trip for the run, builds the run's `CallerContext` from a verified token and the trip's record, runs the graph with `durability="sync"`, and copies the thread's audit events into the store. `api.py` is the same over HTTP (FastAPI). This is the runtime; the LangGraph dev server is for Studio.
 - `audit.py`: the agent's delegate actor (agent on behalf of a traveler, same tenant) and the audit event builder. Every decision node in the graph records one.
 - `web/`: Vite + React 19 + TypeScript. Uses npm, not uv.
-- `web/src/types.ts` hand-mirrors the Python models. When a model changes, update it by hand until there is a generator.
+- `web/openapi.json` is the API contract, generated from the Python models; `web/src/api/` holds the generated `schema.d.ts`, the typed client (`client.ts`), the type aliases the UI imports (`types.ts`) and the TanStack Query keys, queries and writes (`trips.ts`). Nothing mirrors a Python model by hand.
 - `docs/`: system design diagram (excalidraw, PDF, PNG). Regeneration steps are in `temp/design-tools/` (gitignored).
 
 ## UI
