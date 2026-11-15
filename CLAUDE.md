@@ -4,8 +4,10 @@ Corporate travel agent POC to learn the Workday Agent Factory stack (LangChain v
 
 ## How we work
 - Ranjit types code when he has time and it is worth learning (core LangChain / LangGraph / React concepts). Otherwise Claude writes it (plumbing, config, adapters, scripts) and Ranjit reviews. Don't slow the process down.
+- From an approved spec Claude writes the code and its tests; Ranjit reviews with a short guide to what matters in each piece (`temp/review-guide.md`). He decides the design, the names and the trade-offs; he types code only when he asks to (tried 2026-11-14: typing step by step taught little, since this code is normally AI-generated).
 - Check current docs before using a new LangChain / LangGraph / LangSmith / Duffel API; they change often. Verify against the installed package version when possible.
 - Never commit or print secrets. Keys live only in `.env` (gitignored).
+- Reviews: `/design-spec` before code for anything touching money, policy, approvals, bookings, tenancy or a tool contract; `/code-qc` on a diff before it is committed. Both start with the structure questions in `.claude/skills/design-spec/checklist.md`. Run those questions on a design before writing code from it.
 
 ## Engineering conventions
 - Production shape from the first version: Pydantic v2 models at every boundary (`model_validate`, `model_dump(mode="json")`), `typing.Protocol` for adapters, no loose dicts crossing module boundaries.
@@ -31,7 +33,8 @@ Corporate travel agent POC to learn the Workday Agent Factory stack (LangChain v
   Every model inherits from one of three bases, never `BaseModel` directly: `BusinessObject` (a record owned by a tenant; carries `tenant_id`), `Fact` (anything else immutable: offers, verdicts, money, rules) and `AgentSchema` (what a language model reads or writes; every field needs a `description`). All three are frozen.
 - `intake_chain.py` (was `day1.py`): the intake step by itself, a plain LangChain chain. `trip_workflow.py` (was `day2.py`): the LangGraph workflow, intake -> clarify or planner -> policy check. `TripState` stays in `trip_workflow.py` because it depends on LangGraph.
 - `policy.py`, `seed.py`, `vendors.py`, `trip.py`, `llm.py`: policy check, Workday-owned seed data, Duffel adapter, intake prompt, model factory.
-- `travel_tools.py`: the tools an AI agent can call. Each is a core function (plain typed Python, unit-tested) plus a `@tool` contract (name, description, arguments). Tenant and traveler come from `CallerContext` through `ToolRuntime`, never from the model. Ranjit types the tools.
+- `travel_tools.py`: the tools an AI agent can call. Each is a core function (plain typed Python, unit-tested) plus a `@tool` contract (name, description, arguments). Tenant and traveler come from `CallerContext` through `ToolRuntime`, never from the model. A tool returns an `AgentSchema` built from internal models by a `from_...` constructor.
+- `flight_search.py`: flight search and policy ruling, written once as pure functions; the graph nodes and the flight tool both call it.
 - `agent.py`: a small `create_agent` harness that exercises the tools. A test client, not the product.
 - `audit.py`: the agent's delegate actor (agent on behalf of a traveler, same tenant) and the audit event builder. Every decision node in the graph records one.
 - `web/`: Vite + React 19 + TypeScript. Uses npm, not uv.
