@@ -332,7 +332,7 @@ class Actor(Fact):
 
 
 class CallerContext(Fact):
-    """The authenticated caller and their scope: tenant, signed-in traveler, and the trip this run is for.
+    """The authenticated caller and their scope: tenant, signed-in user, and the trip this run is for.
 
     Built by the server from the login session and fixed for the whole run. It is LangGraph's run
     "context" (read-only facts), not the conversation, which accumulates in state. Nodes and tools
@@ -341,7 +341,9 @@ class CallerContext(Fact):
     """
 
     tenant_id: TenantId
-    traveler_id: str  # Worker.worker_id of the signed-in user
+    # Worker.worker_id of the signed-in user. Usually the traveler; an approver answering a request
+    # is signed in as themselves. Who a trip is for is the trip's own fact, not the caller's.
+    user_id: str
     trip_id: str
 
 

@@ -22,7 +22,7 @@ ON = dt.datetime(2026, 11, 12, 18, 0, tzinfo=dt.UTC)
 
 
 def _ctx(tenant_id: str, traveler_id: str) -> CallerContext:
-    return CallerContext(tenant_id=tenant_id, traveler_id=traveler_id, trip_id="trip_test")
+    return CallerContext(tenant_id=tenant_id, user_id=traveler_id, trip_id="trip_test")
 
 
 # ----------------------------------------------------------- core function
@@ -43,7 +43,7 @@ def test_every_tool_follows_the_conventions(t):
     assert len(t.description) >= 200, "say what it does, when to use it and when not to"
     # Identity comes from the session: the model must not be able to supply it.
     model_args = set(t.tool_call_schema.model_json_schema().get("properties", {}))
-    assert not model_args & {"tenant_id", "traveler_id", "worker_id", "runtime"}
+    assert not model_args & {"tenant_id", "traveler_id", "user_id", "worker_id", "runtime"}
 
 
 # ------------------------------------------------- search_flights: core function

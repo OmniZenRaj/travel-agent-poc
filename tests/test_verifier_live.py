@@ -28,7 +28,7 @@ from verifier import expected_intake_checks, policy_questions, verify_intake
 pytestmark = pytest.mark.live
 load_dotenv(".env")
 
-CTX = CallerContext(tenant_id=EXAMPLE, traveler_id="W-1001", trip_id="trip_live")
+CTX = CallerContext(tenant_id=EXAMPLE, user_id="W-1001", trip_id="trip_live")
 DEFAULT = next(g for g in POLICY_GROUPS if g.tenant_id == EXAMPLE and g.policy_id == "DEFAULT")
 
 

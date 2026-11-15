@@ -34,7 +34,7 @@ def system_prompt(request: ModelRequest) -> str:
     """Built for every model call, not once at import: "today" is the signed-in traveler's date
     (the same one the tools count from), and it stays right in a process that runs past midnight."""
     ctx = request.runtime.context
-    today = worker_in(ctx.tenant_id, ctx.traveler_id).local_date(dt.datetime.now(dt.UTC))
+    today = worker_in(ctx.tenant_id, ctx.user_id).local_date(dt.datetime.now(dt.UTC))
     return SYSTEM_PROMPT.format(today=today.isoformat())
 
 
@@ -45,7 +45,7 @@ agent = create_agent(get_model(), TOOLS, middleware=[system_prompt], context_sch
 def run(traveler_id: str, text: str) -> None:
     worker = WORKERS[traveler_id]
     print(f"\n=== {worker.name} ({worker.job_title}): {text}")
-    context = CallerContext(tenant_id=worker.tenant_id, traveler_id=traveler_id, trip_id=f"trip_{uuid.uuid4().hex[:8]}")
+    context = CallerContext(tenant_id=worker.tenant_id, user_id=traveler_id, trip_id=f"trip_{uuid.uuid4().hex[:8]}")
     config = {"metadata": {"tenant_id": worker.tenant_id}}  # lands on the LangSmith trace
     state_in = {"messages": [HumanMessage(text)]}
     for update in agent.stream(state_in, config, context=context, stream_mode="updates"):

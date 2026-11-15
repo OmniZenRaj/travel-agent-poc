@@ -40,7 +40,7 @@ DESCRIPTION = " ".join(travel_get_policy.description.split())  # the docstring's
 
 
 def _ctx(tenant_id: str, traveler_id: str) -> CallerContext:
-    return CallerContext(tenant_id=tenant_id, traveler_id=traveler_id, trip_id="trip_test")
+    return CallerContext(tenant_id=tenant_id, user_id=traveler_id, trip_id="trip_test")
 
 
 def group(**changes) -> TravelPolicyGroup:
@@ -414,7 +414,7 @@ def test_through_an_agent_the_policy_comes_back_for_the_signed_in_traveler():
 
 
 @pytest.mark.parametrize("tool", [travel_get_policy, travel_get_traveler_context], ids=lambda t: t.name)
-@pytest.mark.parametrize("extra", [{"booking_type": "hotel"}, {"tenant_id": "globex_sbx"}, {"traveler_id": "W-2001"}])
+@pytest.mark.parametrize("extra", [{"booking_type": "hotel"}, {"tenant_id": "globex_sbx"}, {"user_id": "W-2001"}])
 def test_through_an_agent_an_invented_argument_is_refused_not_dropped(tool, extra):
     """Dropping booking_type="hotel" would return flight rules the model reports as hotel rules."""
     message = _call_through_an_agent(tool, extra)

@@ -21,7 +21,7 @@ from tests.conftest import NOW, make_leg, make_offer
 from trip_workflow import TripState, _record, builder
 
 TODAY = dt.date(2026, 11, 13)
-CTX = CallerContext(tenant_id=EXAMPLE, traveler_id="W-1001", trip_id="trip_test")
+CTX = CallerContext(tenant_id=EXAMPLE, user_id="W-1001", trip_id="trip_test")
 
 
 def _full_state() -> dict:

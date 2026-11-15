@@ -56,7 +56,7 @@ from verifier import (
     verify_run,
 )
 
-CTX = CallerContext(tenant_id=EXAMPLE, traveler_id="W-1001", trip_id="trip_test")  # DEFAULT: economy, 500 USD, 3 days ahead
+CTX = CallerContext(tenant_id=EXAMPLE, user_id="W-1001", trip_id="trip_test")  # DEFAULT: economy, 500 USD, 3 days ahead
 SAM = WORKERS["W-1001"]
 TODAY = SAM.local_date(NOW)
 DEFAULT = next(g for g in POLICY_GROUPS if g.tenant_id == EXAMPLE and g.policy_id == "DEFAULT")
@@ -191,7 +191,7 @@ def test_an_offer_outside_policy_listed_first_fails_the_order():
 
 def test_a_run_ruled_under_another_group_replays_but_is_the_wrong_policy():
     """Replay cannot see this: the executives' policy ruled on an engineer's search, consistently."""
-    executive = CallerContext(tenant_id=EXAMPLE, traveler_id="W-2001", trip_id="trip_test")
+    executive = CallerContext(tenant_id=EXAMPLE, user_id="W-2001", trip_id="trip_test")
     run, vendor = run_of(ctx=executive)
     assert run.policy_id == "EXEC"
     found = options_of(run, vendor, worker=SAM)

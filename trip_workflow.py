@@ -93,7 +93,7 @@ class TripInput(BaseModel):
 
 def _record(ctx: CallerContext, event_type: AuditEventType, subject_id: str | None = None, **detail: object) -> list[AuditEvent]:
     """One audit event: By = the agent's delegate identity, On behalf of = the traveler."""
-    actor = delegate_actor(ctx.tenant_id, ctx.traveler_id)
+    actor = delegate_actor(ctx.tenant_id, ctx.user_id)
     return [audit_event(ctx.tenant_id, actor, ctx.trip_id, event_type, subject_id, **detail)]
 
 
@@ -115,7 +115,7 @@ UNREAD = "your request again in one message (where from, where to, and the dates
 def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     """LLM: traveler text -> TripDraft. Code: draft -> validated TripRequest, or a list of problems."""
     ctx = runtime.context  # read-only facts about this run; a node asks for it by adding the parameter
-    worker = worker_in(ctx.tenant_id, ctx.traveler_id)
+    worker = worker_in(ctx.tenant_id, ctx.user_id)
     today = worker.local_date(_now())  # the traveler's date, not the server's
     system = SystemMessage(INTAKE_SYSTEM_PROMPT.format(today=today))
     # Models require the conversation to start with the traveler. Drop anything before the first
@@ -227,7 +227,7 @@ def policy_check(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     """
     ctx = runtime.context
     now = _now()
-    worker = worker_in(ctx.tenant_id, ctx.traveler_id)
+    worker = worker_in(ctx.tenant_id, ctx.user_id)
     today = worker.local_date(now)  # the traveler's date, not the server's
     group = policy_for(worker, today, POLICY_GROUPS)
     ruled = rule_offers(tuple(state.offers), group, now, today)
@@ -273,7 +273,7 @@ def _conversation(messages: list[AnyMessage]) -> tuple[ConversationTurn, ...]:
 def _run_from_state(state: TripState, ctx: CallerContext) -> FlightSearchRun:
     """What this graph run did, in the shape the verifier checks. The agent tool builds the same
     thing directly (travel_tools.run_flight_search)."""
-    worker = worker_in(ctx.tenant_id, ctx.traveler_id)
+    worker = worker_in(ctx.tenant_id, ctx.user_id)
     # Which policy ruled, and on what date, is taken from the ruling itself: the policy check's
     # audit event of this run. It is there even when the check left nothing to show, and it does
     # not move if midnight or a policy change falls between the ruling and this node.
@@ -417,7 +417,7 @@ if __name__ == "__main__":
         # stream_mode="updates": one item per node, showing only what that node changed.
         state_in = {"messages": [HumanMessage(text)]}
         # Context: who is signed in and which trip this is. Nodes can read it; nothing can change it.
-        context = CallerContext(tenant_id=w.tenant_id, traveler_id=traveler_id, trip_id=f"trip_{uuid.uuid4().hex[:8]}")
+        context = CallerContext(tenant_id=w.tenant_id, user_id=traveler_id, trip_id=f"trip_{uuid.uuid4().hex[:8]}")
         # metadata lands on the LangSmith trace, so runs can be filtered (and later access-controlled) by tenant.
         config = {"metadata": {"tenant_id": w.tenant_id}}
         for update in graph.stream(state_in, config, context=context, stream_mode="updates"):

@@ -700,7 +700,7 @@ def verify_run(
     """Verify one run and return the record. The conversation is read against the traveler's date
     on which the run ruled (run.evaluated_on)."""
     now = now if now is not None else dt.datetime.now(dt.UTC)
-    worker = worker_in(ctx.tenant_id, ctx.traveler_id)
+    worker = worker_in(ctx.tenant_id, ctx.user_id)
     group = _group_ruled_by(run, ctx.tenant_id, groups)
 
     expected = expected_option_checks(run) + expected_intake_checks(run, cities) + expected_policy_checks(run, group)

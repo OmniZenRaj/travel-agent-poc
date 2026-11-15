@@ -36,7 +36,7 @@ def test_a_tenant_id_means_business_object(model):
 @pytest.mark.parametrize("model", MODELS, ids=lambda m: m.__name__)
 def test_agent_schema_never_carries_identity(model):
     if issubclass(model, AgentSchema):
-        assert not {"tenant_id", "traveler_id", "worker_id"} & set(model.model_fields)
+        assert not {"tenant_id", "traveler_id", "user_id", "worker_id"} & set(model.model_fields)
 
 
 def test_agent_schema_rejects_a_field_without_a_description():

@@ -44,7 +44,7 @@ from vendors import FlightVendor, VendorError, get_vendor
 # ------------------------------------------------------------ worked example
 # Layer 1, the core function: plain typed Python, no AI and no LangChain. Unit-test this.
 def traveler_context(ctx: CallerContext, now: dt.datetime | None = None) -> TravelerContext:
-    worker = worker_in(ctx.tenant_id, ctx.traveler_id)
+    worker = worker_in(ctx.tenant_id, ctx.user_id)
     today = worker.local_date(now if now is not None else dt.datetime.now(dt.UTC))  # the traveler's date
     group = policy_for(worker, today, POLICY_GROUPS)
     return TravelerContext.from_worker(worker, group, today)
@@ -105,7 +105,7 @@ def run_flight_search(
     # traveler's date, not the server's: a traveler in Sydney and a server in Oregon disagree for
     # most of the day.
     now = now if now is not None else dt.datetime.now(dt.UTC)
-    worker = worker_in(ctx.tenant_id, ctx.traveler_id)
+    worker = worker_in(ctx.tenant_id, ctx.user_id)
     today = worker.local_date(now)
     group = policy_for(worker, today, POLICY_GROUPS)
 
@@ -211,7 +211,7 @@ def travel_policy(ctx: CallerContext, now: dt.datetime | None = None) -> TravelP
 
     Raises LookupError for an unknown traveler or a tenant with no travel policy, as run_flight_search does.
     """
-    worker = worker_in(ctx.tenant_id, ctx.traveler_id)
+    worker = worker_in(ctx.tenant_id, ctx.user_id)
     today = worker.local_date(now if now is not None else dt.datetime.now(dt.UTC))
     return TravelPolicySummary.from_group(policy_for(worker, today, POLICY_GROUPS), today)
 

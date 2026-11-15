@@ -27,7 +27,7 @@ Corporate travel agent POC to learn the Workday Agent Factory stack (LangChain v
 - `uv run pytest -q` runs the Python tests (`tests/`). Run them before every commit.
 - `uv run pytest -m live -s` runs the live tests (real Jev and Duffel test mode; needs `TYPESAFE_API_KEY` in `.env`). They are left out of the default run. `JUDGE_BACKEND=openai_decisions` or `gemini_decisions` in front runs the same cases against that judge (needs `OPENAI_API_KEY` / `GEMINI_API_KEY`); the questions and bands were set for Jev, so a failure there measures the other judge. Run them after changing a judge question, and bump `CATALOGUE_VERSION` in `verifier.py` when you reword one.
 - `uv run python verify_cases.py` runs conversations through the real intake model, Duffel and Jev, verifies each run and appends the reports to `temp/verifier/reports.jsonl`.
-- `uv run langgraph dev` serves the graphs in `langgraph.json` (`trip_workflow`, `agent`) on port 2024 and opens LangSmith Studio in the browser (use Chrome; Safari blocks the local connection). Both graphs need a run context: tenant_id, traveler_id, trip_id.
+- `uv run langgraph dev` serves the graphs in `langgraph.json` (`trip_workflow`, `agent`) on port 2024 and opens LangSmith Studio in the browser (use Chrome; Safari blocks the local connection). Both graphs need a run context: tenant_id, user_id (the signed-in worker), trip_id.
 - `cd web && npm run dev` runs the UI. `npm run build` (tsc + vite) and `npm run lint` (oxlint) must pass before a commit.
 
 ## Layout
