@@ -16,9 +16,17 @@ import datetime as dt
 from typing import Annotated, Any
 
 from langchain.tools import InjectedToolArg, ToolRuntime, tool
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
-from domain_models import CallerContext, FlightSearchResult, FlightSearchRun, TravelerContext, TripDraft
+from domain_models import (
+    AgentSchema,
+    CallerContext,
+    FlightSearchResult,
+    FlightSearchRun,
+    TravelerContext,
+    TravelPolicySummary,
+    TripDraft,
+)
 from flight_search import (
     empty_pool_status,
     nothing_left_note,
@@ -42,9 +50,23 @@ def traveler_context(ctx: CallerContext, now: dt.datetime | None = None) -> Trav
     return TravelerContext.from_worker(worker, group, today)
 
 
+class NoArguments(AgentSchema):
+    """What LangChain validates a call to a tool with no arguments against: only the runtime it
+    injects. Without this LangChain builds a lax schema and drops whatever the model sends, so a
+    call with booking_type="hotel" would return flight rules with no sign that they are flight
+    rules. With it the model sees no arguments, and one it invents comes back as a tool error
+    naming it.
+
+    Here and not in domain_models.py for the same reason as SearchFlightsArguments: LangChain."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    runtime: Annotated[Any, InjectedToolArg] = Field(description="Injected by LangChain; never supplied by the model.")
+
+
 # Layer 2, the tool contract: the name, the docstring (the model reads it as the description),
 # the arguments the model may supply, and how the result and errors are presented to it.
-@tool
+@tool(args_schema=NoArguments)
 def travel_get_traveler_context(runtime: ToolRuntime[CallerContext]) -> str:
     """Returns who the current traveler is: name, job title, office, country, home airport,
     cost center and the travel policy group that applies to them today. Also returns today's date
@@ -52,8 +74,8 @@ def travel_get_traveler_context(runtime: ToolRuntime[CallerContext]) -> str:
 
     Use this once at the start of a conversation, or when you need the traveler's home airport,
     policy group or today's date to plan a trip. It takes no arguments: the traveler is always the signed-in user.
-    Do not use it to look up another person, to read policy rules (it returns only the policy's
-    name and currency) or to see the traveler's trips.
+    Do not use it to look up another person, to read policy rules (use travel_get_policy) or to
+    see the traveler's trips.
     """
     # runtime.context is injected by the runtime; the model never sees or supplies it.
     # SHORTCUT: no audit event and no skill / permission check per call. Real fix: one wrapper that
@@ -182,9 +204,62 @@ def travel_search_flights(runtime: ToolRuntime[CallerContext], **kwargs) -> str:
     return search_flights(runtime.context, draft, get_vendor()).model_dump_json()
 
 
-# TODO(Ranjit): travel_get_policy
-#   Arguments: booking_type.  Body: policy_for(...).  Result: the rules in plain terms + policy version.
+# ------------------------------------------------------------ travel policy
+def travel_policy(ctx: CallerContext, now: dt.datetime | None = None) -> TravelPolicySummary:
+    """The flight rules of the signed-in traveler's travel policy, as they apply on the traveler's
+    date today. It states the rules; it rules on nothing.
+
+    Raises LookupError for an unknown traveler or a tenant with no travel policy, as run_flight_search does.
+    """
+    worker = worker_in(ctx.tenant_id, ctx.traveler_id)
+    today = worker.local_date(now if now is not None else dt.datetime.now(dt.UTC))
+    return TravelPolicySummary.from_group(policy_for(worker, today, POLICY_GROUPS), today)
+
+
+@tool(args_schema=NoArguments)
+def travel_get_policy(runtime: ToolRuntime[CallerContext]) -> str:
+    """Returns the flight rules of the current traveler's travel policy as they apply today, for
+    domestic and for international flights separately: the highest cabin allowed, the price limit,
+    how many days ahead a flight must be booked, whether basic economy fares are allowed, whether a
+    ticket must be refundable or changeable, the airlines that are restricted, and what happens to
+    a flight within the rules and outside them.
+
+    Use it when the traveler asks what they are allowed to book, or to explain why an option from
+    travel_search_flights is outside policy. It takes no arguments and rejects any: the policy is
+    always the signed-in traveler's.
+
+    How to read the result:
+    - domestic applies to a flight that stays inside one country, international to a flight
+      between two countries.
+    - Cabins from lowest to highest: economy, premium_economy, business, first.
+    - highest_cabin_by_leg_hours: each direction of a trip is judged on its own travel time,
+      connections included. Find the row whose from_hours (inclusive) and up_to_hours (exclusive;
+      null means no upper end) contain that time; highest_cabin is the highest cabin allowed.
+    - max_price_by_longest_leg_hours: the limit is on the total price of the whole trip, all
+      directions and taxes, and the row is chosen by the longer direction. A price equal to
+      max_price is allowed. A null max_price means no limit for trips that long.
+    - required_days_ahead: fewest calendar days between the day of booking and the departure date;
+      null means no rule.
+    - basic_economy_allowed, must_be_refundable, must_be_changeable: true or false.
+    - restricted_airlines: airline codes; a flight sold or operated by one is outside policy.
+    - A flight is also outside policy when a fact a rule needs is unknown or cannot be compared:
+      the cabin is not confirmed, the fare name is unknown while basic economy is not allowed, the
+      refund or change terms are unknown while they are required, the price is not in the policy's
+      currency, or the countries of the route are unknown (it is then judged by the domestic rules).
+    - Every booking needs a person's approval. when_within_rules and when_outside_rules say
+      needs_approval (it can be booked once approved) or blocked (it cannot be booked).
+    - effective_from is the date this version of the policy began. The rules are those in force
+      on as_of, the traveler's date today; a booking made on a later date may come under a newer version.
+
+    Do not use it to decide whether a particular flight is within policy: travel_search_flights
+    rules on every option it returns, and that ruling is the only one that counts. You do not know
+    a flight's travel time or fare name before a search. It covers flights only: it has no hotel,
+    rental car or rail rules, and it cannot show another person's policy or change a policy.
+    """
+    # SHORTCUT: no audit event and no skill / permission check per call (as in the worked example).
+    # Real fix: one wrapper that every tool goes through.
+    return travel_policy(runtime.context).model_dump_json()
 
 
 # The tools an agent is offered. Keep it short: every entry costs prompt tokens and a chance to mis-pick.
-TOOLS = [travel_get_traveler_context, travel_search_flights]
+TOOLS = [travel_get_traveler_context, travel_get_policy, travel_search_flights]

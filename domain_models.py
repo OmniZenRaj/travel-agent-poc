@@ -1133,6 +1133,11 @@ ApprovalAction = Literal["none", "passive", "soft", "hard", "pre_booking", "bloc
 ApproverType = Literal["manager", "designated"]
 FareBenchmark = Literal["lowest_fare", "median_fare", "lowest_logical_fare"]
 TicketFlexibility = Literal["any", "full_only", "partial_only"]
+# Workday splits flight rules in two: a flight inside one country, and one between two.
+FlightScope = Literal["domestic", "international"]
+# What a traveler can expect of a booking, in this product's terms: every booking is approved by a
+# person (PolicyVerdict.required_approval), so Workday's six actions come down to these two.
+ApprovalOutcome = Literal["needs_approval", "blocked"]
 
 
 class ApprovalRule(Fact):
@@ -1273,9 +1278,147 @@ class TravelPolicyGroup(BusinessObject):
         default = ApprovalRule(booking_type=booking_type)
         return next((r for r in self.approvals if r.booking_type == booking_type), default)
 
+    def flight_rules(self, scope: FlightScope) -> FlightRules:
+        return self.air_international if scope == "international" else self.air_domestic
+
+    def approval_action(self, scope: FlightScope, in_policy: bool) -> ApprovalAction:
+        """Workday's action for a flight in this scope that is within the rules, or outside them.
+        Outside, the scope's own action wins over the group's air rule. Written once, here:
+        policy.evaluate rules with it and TravelPolicySummary states it."""
+        air = self.approval_rule("air")
+        if in_policy:
+            return air.in_policy
+        return self.flight_rules(scope).out_of_policy_action or air.out_of_policy
+
+    @property
+    def restricted_airlines(self) -> tuple[str, ...]:
+        """IATA codes of the airlines this group restricts, sorted. A flight sold or operated by
+        one is out of policy."""
+        return tuple(sorted({r.supplier_code for r in self.suppliers if r.booking_type == "air" and r.status == "restricted"}))
+
     @property
     def rules_fingerprint(self) -> str:
         return fingerprint_of(self)
+
+
+# --- the policy as a language model reads it (travel_get_policy) ---
+# The model receives the JSON values of these and the tool's description, not the field
+# descriptions below. So the names are written to be read on their own, and the rules for reading
+# them are in the tool description (travel_tools.py); a test checks the two against each other.
+def _bands[T](base: T, steps: Sequence[tuple[Decimal, T]]) -> list[tuple[Decimal, Decimal | None, T]]:
+    """A base value and "from N hours" steps, as ranges that cover every length once:
+    (from_hours inclusive, up_to_hours exclusive or None for no upper end, value).
+    A reader looks a length up; it does not have to pick the step that applies."""
+    starts: list[tuple[Decimal, T]] = [(Decimal(0), base)]
+    for min_hours, value in sorted(steps, key=lambda step: step[0]):
+        if min_hours == starts[-1][0]:  # a step at 0 hours replaces the base; no zero-width band
+            starts[-1] = (min_hours, value)
+        else:
+            starts.append((min_hours, value))
+    ends = [start for start, _ in starts[1:]] + [None]
+    return [(start, end, value) for (start, value), end in zip(starts, ends)]
+
+
+def _approval_outcome(action: ApprovalAction) -> ApprovalOutcome:
+    return "blocked" if action == "block" else "needs_approval"  # the same test as PolicyVerdict.bookable
+
+
+class CabinBand(AgentSchema):
+    """The highest cabin allowed on a leg whose travel time falls in this range."""
+
+    from_hours: Decimal = Field(ge=0, description="Shortest travel time of a leg in this band, in hours, inclusive.")
+    up_to_hours: Decimal | None = Field(description="Travel time at which the next band starts, in hours, exclusive; null on the last band.")
+    highest_cabin: CabinClass = Field(description="Highest cabin allowed on a leg in this band.")
+
+
+class PriceLimitBand(AgentSchema):
+    """The price limit of a trip whose longest leg falls in this range."""
+
+    from_hours: Decimal = Field(ge=0, description="Shortest travel time of the trip's longest leg in this band, in hours, inclusive.")
+    up_to_hours: Decimal | None = Field(description="Travel time at which the next band starts, in hours, exclusive; null on the last band.")
+    max_price: MonetaryAmount | None = Field(description="Highest total price of the whole trip allowed in this band; null means no limit.")
+
+
+class FlightPolicyRules(AgentSchema):
+    """The flight rules of one scope (domestic or international) that policy.evaluate enforces,
+    for a language model. Built from a TravelPolicyGroup. Rules nothing checks are left out."""
+
+    highest_cabin_by_leg_hours: tuple[CabinBand, ...] = Field(
+        min_length=1, description="Highest cabin allowed, by the travel time of each leg (each direction is judged on its own)."
+    )
+    max_price_by_longest_leg_hours: tuple[PriceLimitBand, ...] = Field(
+        min_length=1, description="Limit on the total price of the whole trip, by the travel time of its longest leg."
+    )
+    required_days_ahead: int | None = Field(
+        description="Fewest calendar days between the day of booking and the outbound departure date; null if the policy sets none."
+    )
+    basic_economy_allowed: bool = Field(description="False when a basic economy fare is outside policy.")
+    must_be_refundable: bool = Field(description="True when a ticket that is not known to be refundable is outside policy.")
+    must_be_changeable: bool = Field(description="True when a ticket that is not known to be changeable is outside policy.")
+    when_within_rules: ApprovalOutcome = Field(
+        description="What happens to a flight within these rules. needs_approval: booked once a person approves. blocked: cannot be booked."
+    )
+    when_outside_rules: ApprovalOutcome = Field(
+        description="What happens to a flight outside these rules. needs_approval: booked if the approver agrees, with the reasons shown to them. blocked: cannot be booked."
+    )
+
+    @classmethod
+    def from_group(cls, group: "TravelPolicyGroup", scope: FlightScope) -> Self:
+        rules = group.flight_rules(scope)
+        cabins = _bands(rules.highest_cabin, [(step.min_hours, step.cabin) for step in rules.highest_cabin_by_duration])
+        limits = _bands(rules.max_price, [(step.min_hours, step.max_price) for step in rules.max_price_by_duration])
+        return cls(
+            highest_cabin_by_leg_hours=tuple(
+                CabinBand(from_hours=start, up_to_hours=end, highest_cabin=cabin) for start, end, cabin in cabins
+            ),
+            max_price_by_longest_leg_hours=tuple(
+                PriceLimitBand(
+                    from_hours=start,
+                    up_to_hours=end,
+                    max_price=MonetaryAmount(amount=limit, currency=group.currency) if limit is not None else None,
+                )
+                for start, end, limit in limits
+            ),
+            required_days_ahead=rules.booking_window_days,
+            basic_economy_allowed=rules.allow_basic_economy,
+            # SHORTCUT: full_only and partial_only read the same, as in policy.evaluate.
+            must_be_refundable=rules.refundable != "any",
+            must_be_changeable=rules.changeable != "any",
+            when_within_rules=_approval_outcome(group.approval_action(scope, in_policy=True)),
+            when_outside_rules=_approval_outcome(group.approval_action(scope, in_policy=False)),
+        )
+
+
+class TravelPolicySummary(AgentSchema):
+    """A traveler's travel policy as a language model reads it: which policy, which version, and
+    the flight rules code enforces. A view built from a TravelPolicyGroup; it states the rules and
+    rules on nothing (policy.evaluate does that, for each offer). No members, approvers or tenant."""
+
+    policy_id: str = Field(description="Id of the travel policy group.")
+    policy_name: str = Field(description="Name of the travel policy group.")
+    effective_from: dt.date = Field(description="Date this version of the policy took effect.")
+    as_of: dt.date = Field(
+        description="The traveler's date these rules were read for. They apply to a booking made on this date; a later version may differ."
+    )
+    currency: str = Field(description="ISO 4217 currency every price limit is in.")
+    domestic: FlightPolicyRules = Field(description="Rules for a flight that stays inside one country.")
+    international: FlightPolicyRules = Field(description="Rules for a flight between two countries.")
+    restricted_airlines: tuple[str, ...] = Field(
+        description="IATA codes of restricted airlines, sorted. A flight sold or operated by one is outside policy."
+    )
+
+    @classmethod
+    def from_group(cls, group: "TravelPolicyGroup", as_of: dt.date) -> Self:
+        return cls(
+            policy_id=group.policy_id,
+            policy_name=group.name,
+            effective_from=group.effective_from,
+            as_of=as_of,
+            currency=group.currency,
+            domestic=FlightPolicyRules.from_group(group, "domestic"),
+            international=FlightPolicyRules.from_group(group, "international"),
+            restricted_airlines=group.restricted_airlines,
+        )
 
 
 class PolicyVerdict(Fact):

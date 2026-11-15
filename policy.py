@@ -58,13 +58,14 @@ def evaluate(offer: FlightOffer, group: TravelPolicyGroup, booked_on: dt.date) -
     # We judge by the domestic rules but never pass it silently: it goes out of policy for a human
     # to look at. Real fix: resolve airport -> country from reference data.
     international = offer.is_international
-    rules = group.air_international if international else group.air_domestic
+    scope = "international" if international else "domestic"
+    rules = group.flight_rules(scope)
     if international is None:
         reasons.append("route country unknown: cannot tell domestic from international")
 
     # A rule that depends on a fact the vendor did not give is never passed on a guess:
     # the offer goes out of policy with the missing fact named, for a human to judge.
-    restricted = {r.supplier_code for r in group.suppliers if r.booking_type == "air" and r.status == "restricted"}
+    restricted = set(group.restricted_airlines)
     for leg in offer.legs:
         route = f"{leg.origin}-{leg.destination}"
         allowed = _highest_cabin(rules, leg)
@@ -102,8 +103,6 @@ def evaluate(offer: FlightOffer, group: TravelPolicyGroup, booked_on: dt.date) -
     # (lowest / median / lowest logical fare). Real fix: compute benchmarks in the planner.
     # SHORTCUT: "preferred" suppliers are not used; they are a ranking input, not a policy rule.
 
-    air = group.approval_rule("air")
-    action = air.in_policy if not reasons else (rules.out_of_policy_action or air.out_of_policy)
     return PolicyVerdict(
         offer_id=offer.offer_id,
         policy_id=group.policy_id,
@@ -112,5 +111,5 @@ def evaluate(offer: FlightOffer, group: TravelPolicyGroup, booked_on: dt.date) -
         evaluated_on=booked_on,
         in_policy=not reasons,
         reasons=tuple(reasons),
-        action=action,
+        action=group.approval_action(scope, in_policy=not reasons),
     )

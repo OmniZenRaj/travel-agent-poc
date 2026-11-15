@@ -133,3 +133,19 @@ def test_restricted_supplier_is_out_of_policy_including_the_operating_carrier():
     )
     v = evaluate(make_offer(outbound=make_leg(segments=(codeshare,))), restricted, booked_on=ON)
     assert v.reasons == ("YVR-YYZ: ZZ is a restricted supplier",)
+
+
+def test_a_group_that_blocks_in_policy_flights_cannot_book_any():
+    no_flights = DEFAULT.model_copy(update={"approvals": (ApprovalRule(booking_type="air", in_policy="block"),)})
+    v = evaluate(make_offer(price="300"), no_flights, booked_on=ON)
+    assert (v.in_policy, v.action, v.bookable) == (True, "block", False)
+
+
+def test_a_scopes_own_out_of_policy_action_wins_in_that_scope_only():
+    strict_abroad = DEFAULT.model_copy(
+        update={"air_international": DEFAULT.air_international.model_copy(update={"out_of_policy_action": "block"})}
+    )
+    abroad = make_offer(price="5000", outbound=make_leg("YVR", "SEA", countries=("CA", "US"), duration="PT51M"))
+    assert evaluate(abroad, strict_abroad, booked_on=ON).action == "block"
+    assert evaluate(make_offer(price="5000"), strict_abroad, booked_on=ON).action == "hard"  # domestic: the group's rule
+    assert strict_abroad.approval_action("international", in_policy=True) == "passive"

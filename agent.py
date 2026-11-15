@@ -64,6 +64,7 @@ if __name__ == "__main__":
     print(agent.get_graph().draw_mermaid())
     run("W-1001", "Which airport do I usually fly from, and which travel policy am I on?")
     run("W-2001", "What is my home airport?")
+    run("W-1001", "Can I fly business class to Toronto? And how far ahead do I have to book?")  # travel_get_policy
     run("W-1001", "What is the weather in Toronto today?")  # no tool fits: the agent should say so
     # Real Duffel search in test mode, ruled on with the traveler's policy.
     run("W-1001", "Find me a flight from Vancouver to Toronto on December 8, coming back December 11.")

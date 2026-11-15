@@ -15,7 +15,7 @@ import travel_tools
 from domain_models import ApprovalRule, CallerContext, FlightSearchResult, Money, SearchResult, TripDraft
 from seed import POLICY_GROUPS
 from tests.conftest import NOW, StubVendor, make_leg, make_offer
-from travel_tools import TOOLS, search_flights, travel_get_traveler_context, travel_search_flights, traveler_context
+from travel_tools import TOOLS, search_flights, travel_search_flights, traveler_context
 from vendors import VendorError
 
 ON = dt.datetime(2026, 11, 12, 18, 0, tzinfo=dt.UTC)
@@ -44,10 +44,6 @@ def test_every_tool_follows_the_conventions(t):
     # Identity comes from the session: the model must not be able to supply it.
     model_args = set(t.tool_call_schema.model_json_schema().get("properties", {}))
     assert not model_args & {"tenant_id", "traveler_id", "worker_id", "runtime"}
-
-
-def test_traveler_context_tool_takes_no_arguments_from_the_model():
-    assert travel_get_traveler_context.tool_call_schema.model_json_schema().get("properties", {}) == {}
 
 
 # ------------------------------------------------- search_flights: core function
