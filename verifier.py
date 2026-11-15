@@ -36,6 +36,7 @@ from domain_models import (
     PolicyFacts,
     PolicyVerdict,
     TravelPolicyGroup,
+    TripRequest,
     VerificationReport,
     Worker,
 )
@@ -114,6 +115,19 @@ def _offer_exists(offer: FlightOffer, run: FlightSearchRun, vendor: FlightVendor
     return "passed", None
 
 
+def _flies_what_was_asked(offer: FlightOffer, req: TripRequest) -> tuple[bool, bool]:
+    """(route matches, dates match): the requested origin and destination on the requested date,
+    and the reverse route on the return date, or no return leg for a one-way."""
+    out, back = offer.outbound, offer.inbound
+    route_ok = (out.origin, out.destination) == (req.origin, req.destination)
+    dates_ok = out.depart[:10] == req.date.isoformat()
+    if req.return_date is None:
+        return route_ok and back is None, dates_ok and back is None
+    route_ok = route_ok and back is not None and (back.origin, back.destination) == (req.destination, req.origin)
+    dates_ok = dates_ok and back is not None and back.depart[:10] == req.return_date.isoformat()
+    return route_ok, dates_ok
+
+
 def _check_offer(
     offer: FlightOffer,
     verdict: PolicyVerdict,
@@ -125,16 +139,9 @@ def _check_offer(
     cheapest_as_asked: Decimal | None,
 ) -> dict[str, Verdict]:
     req = run.request
-    out, back = offer.outbound, offer.inbound
     checks: dict[str, Verdict] = {}
 
-    route_ok = (out.origin, out.destination) == (req.origin, req.destination)
-    dates_ok = out.depart[:10] == req.date.isoformat()
-    if req.return_date is None:
-        route_ok, dates_ok = route_ok and back is None, dates_ok and back is None
-    else:
-        route_ok = route_ok and back is not None and (back.origin, back.destination) == (req.destination, req.origin)
-        dates_ok = dates_ok and back is not None and back.depart[:10] == req.return_date.isoformat()
+    route_ok, dates_ok = _flies_what_was_asked(offer, req)
     flown = " / ".join(f"{leg.origin}-{leg.destination} {leg.depart[:10]}" for leg in offer.legs)
     asked = f"{req.origin}-{req.destination} {req.date}" + (f", back {req.return_date}" if req.return_date else ", one-way")
     checks["route"] = ("passed", None) if route_ok else ("failed", f"asked {asked}; offer flies {flown}")
@@ -158,7 +165,8 @@ def _check_offer(
     elif any(CABIN_RANK[leg.cabin] > asked_rank for leg in offer.legs):
         # Ranjit, 2026-11-14: a higher cabin than asked for is a failure unless it is a free
         # upgrade. "Free" is read as: it costs no more than the cheapest offer shown that flies
-        # the requested cabin on every leg. With no such offer to compare with, it is not shown to be free.
+        # the requested cabin on every leg, on the requested route and dates. With no such offer
+        # to compare with, it is not shown to be free.
         if offer.currency != req.currency:
             checks["cabin"] = ("failed", f"asked {req.cabin}; offer flies {cabins}, priced in {offer.currency}, so it cannot be shown to be a free upgrade")
         elif cheapest_as_asked is not None and offer.price <= cheapest_as_asked:
@@ -221,8 +229,16 @@ def verify_options(
     results.append(
         CheckResult(check="in_policy_first", subject=RUN, outcome="passed" if ordered else "failed", detail=None if ordered else "an offer outside policy is listed ahead of one within it")
     )
-    # The price to beat for a free upgrade: the cheapest shown offer in the requested cabin throughout.
-    as_asked = [o.price for o, _ in run.shown if o.currency == run.request.currency and all(leg.cabin == run.request.cabin for leg in o.legs)]
+    # The price to beat for a free upgrade: the cheapest shown offer that is what the traveler
+    # asked for. It must fly the requested route on the requested dates (Ranjit, 2026-11-14), in
+    # the requested cabin throughout and in the request's currency: a cheap fare to somewhere else,
+    # or on another day, is not a price for this trip.
+    req = run.request
+    as_asked = [
+        o.price
+        for o, _ in run.shown
+        if o.currency == req.currency and all(leg.cabin == req.cabin for leg in o.legs) and all(_flies_what_was_asked(o, req))
+    ]
     cheapest_as_asked = min(as_asked, default=None)
     for offer, verdict in run.shown:
         for check, (outcome, detail) in _check_offer(offer, verdict, run, worker.tenant_id, groups, vendor, now, cheapest_as_asked).items():

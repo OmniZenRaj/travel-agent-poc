@@ -1113,3 +1113,21 @@ def test_an_empty_backend_setting_means_the_default(monkeypatch):
     assert isinstance(judge_from_env(), JevJudge)
     monkeypatch.setenv("JUDGE_BACKEND", " Jev ")
     assert isinstance(judge_from_env(), JevJudge)
+
+
+@pytest.mark.parametrize(
+    "elsewhere",
+    [
+        dict(outbound=make_leg(destination="SEA")),  # another route
+        dict(outbound=make_leg(depart="2026-11-18T08:00:00")),  # another day
+        dict(inbound=make_leg(origin="YYZ", destination="YVR", depart="2026-11-20T09:00:00")),  # a return on a one-way request
+    ],
+)
+def test_the_price_to_beat_for_a_free_upgrade_is_an_offer_for_this_trip(elsewhere):
+    """A cheap economy fare to somewhere else, or on another day, is not what the upgrade is free against."""
+    run, vendor = run_of(make_offer(offer_id="economy", price="300.00"), make_offer(offer_id="up", price="300.00", outbound=make_leg(cabin="business")))
+    assert options_of(run, vendor)[("cabin", "up")] == "passed"  # against an economy offer for this trip
+
+    (economy, economy_verdict), upgrade = run.shown
+    not_this_trip = economy.model_copy(update=elsewhere)
+    assert options_of(reshown(run, (not_this_trip, economy_verdict), upgrade), vendor)[("cabin", "up")] == "failed"
