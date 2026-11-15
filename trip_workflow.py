@@ -18,10 +18,11 @@ from typing import Annotated, Literal
 
 from dotenv import load_dotenv
 from langchain.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
+from langchain_core.exceptions import OutputParserException
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.runtime import Runtime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from audit import audit_event, delegate_actor
 from domain_models import (
@@ -106,6 +107,11 @@ def _now() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
 
 
+# What the traveler is asked for when the model returned no draft at all. It reads after
+# "Before I search, I need:" (see clarify).
+UNREAD = "your request again in one message (where from, where to, and the dates), because I could not read the last one"
+
+
 def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     """LLM: traveler text -> TripDraft. Code: draft -> validated TripRequest, or a list of problems."""
     ctx = runtime.context  # read-only facts about this run; a node asks for it by adding the parameter
@@ -115,13 +121,32 @@ def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     # Models require the conversation to start with the traveler. Drop anything before the first
     # human message; with no human message at all there is nothing to extract, so skip the model.
     first_human = next((i for i, m in enumerate(state.messages) if isinstance(m, HumanMessage)), None)
+    unread = False
     if first_human is None:
         draft = TripDraft()
     else:
-        draft = extractor.invoke([system, *state.messages[first_human:]])
+        # The model can fail to produce a draft: it may answer in text where a tool call was asked
+        # for (seen with Llama 4 Maverick when two traveler messages follow each other; the call
+        # then returns None), or send a field TripDraft refuses. Neither is the traveler's fault
+        # and neither may crash the run.
+        # SHORTCUT: no retry and no second model. Real fix: a model that reliably returns the
+        # structured draft, and one retry before giving up.
+        try:
+            draft = extractor.invoke([system, *state.messages[first_human:]])
+        except (ValidationError, OutputParserException):
+            # ValidationError is what LangChain's tool parser raises for a field TripDraft refuses
+            # (checked against langchain-core 1.8.0); OutputParserException covers unparseable output.
+            draft = None
+        unread = draft is None
+        draft = draft or TripDraft()
     # A cap stated without a currency is read in the traveler's policy currency.
     policy_currency = policy_for(worker, today, POLICY_GROUPS).currency
-    request, problems = finalize(draft, today=today, default_currency=policy_currency)
+    if unread:
+        # Say what happened. Asking for "origin; destination; date" would be untrue: the traveler
+        # may have given all of them.
+        request, problems = None, [UNREAD]
+    else:
+        request, problems = finalize(draft, today=today, default_currency=policy_currency)
     # A new request invalidates everything derived from the previous one.
     # SHORTCUT: approval and booking_ref are not reset here; that belongs to the approval build,
     # where a changed request must also void a pending approval.

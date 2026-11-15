@@ -432,3 +432,67 @@ def test_a_fault_is_logged_without_the_words_it_was_about(shadow, monkeypatch, c
 def test_a_draft_with_nothing_stated_survives_the_servers_read_path():
     empty = TripDraft(destination="YYZ")
     assert TripState.model_validate({"messages": [], "draft": _as_the_server_reads_it(empty)}).draft == empty
+
+
+# ------------------------------------------------------------ the model returns no draft
+def _intake_with(monkeypatch, extractor) -> dict:
+    import trip_workflow
+
+    monkeypatch.setattr(trip_workflow, "_now", lambda: NOW)
+    monkeypatch.setattr(trip_workflow, "extractor", extractor)
+    state = TripState.model_validate(
+        {"messages": [HumanMessage("Vancouver to Toronto on December 8, back December 11."), HumanMessage("Make that for 3 people.")]}
+    )
+    return trip_workflow.intake(state, _runtime())
+
+
+def test_a_model_that_returns_no_draft_asks_the_traveler_to_restate_and_does_not_crash(monkeypatch):
+    """Seen in Studio: two traveler messages in a row, and the model wrote its tool call as text.
+    with_structured_output then returns None, which used to reach finalize and raise."""
+    import trip_workflow
+
+    class NoToolCall:
+        def invoke(self, messages):
+            return None
+
+    update = _intake_with(monkeypatch, NoToolCall())
+    assert update["request"] is None and update["problems"] == [trip_workflow.UNREAD]
+    assert update["draft"] == TripDraft()
+    assert update["audit"][0].event_type == "clarification_requested"
+
+    said = trip_workflow.clarify(TripState.model_validate({"messages": [], "problems": update["problems"]}))["messages"][0].content
+    assert said.startswith("Before I search, I need: your request again in one message")
+    assert "origin" not in said  # it does not claim the traveler left anything out
+
+
+def test_a_draft_the_schema_refuses_is_handled_the_same_way(monkeypatch):
+    """The failure is produced by LangChain's own tool parser, the one structured output uses, so
+    this test follows whatever exception it really raises."""
+    import trip_workflow
+    from langchain_core.exceptions import OutputParserException
+    from langchain_core.messages import AIMessage
+    from langchain_core.output_parsers.openai_tools import PydanticToolsParser
+
+    class StrayField:
+        def invoke(self, messages):
+            call = AIMessage("", tool_calls=[{"name": "TripDraft", "id": "1", "args": {"origin": "YVR", "passengers": 3}}])
+            return PydanticToolsParser(tools=[TripDraft], first_tool_only=True).invoke(call)
+
+    assert _intake_with(monkeypatch, StrayField())["problems"] == [trip_workflow.UNREAD]
+
+    class Unparseable:
+        def invoke(self, messages):
+            raise OutputParserException("not JSON")
+
+    assert _intake_with(monkeypatch, Unparseable())["problems"] == [trip_workflow.UNREAD]
+
+
+def test_a_run_whose_request_could_not_be_read_is_still_verified(shadow):
+    from domain_models import VerificationReport
+
+    trip_workflow, _ = shadow
+    state = TripState.model_validate({"messages": [HumanMessage("Vancouver to Toronto.")], "draft": TripDraft(), "problems": [trip_workflow.UNREAD]})
+    (event,) = trip_workflow.verify(state, _runtime())["audit"]
+    report = VerificationReport.model_validate_json(trip_workflow.VERIFIER_REPORTS.read_text())
+    assert event.event_type == "run_verified" and report.run.status == "needs_input"
+    assert report.expected == (("right_policy", "run"),)  # nothing was reported missing, so nothing more to judge
