@@ -1,5 +1,5 @@
 import {useActionState, useEffect, useMemo, useRef, useState} from 'react';
-import {useQueryClient, useSuspenseQuery} from '@tanstack/react-query';
+import {useIsFetching, useQueryClient, useSuspenseQuery} from '@tanstack/react-query';
 import {breakpoints} from '@workday/canvas-kit-react/common';
 import {InformationHighlight} from '@workday/canvas-kit-react/information-highlight';
 import {Toast} from '@workday/canvas-kit-react/toast';
@@ -49,6 +49,7 @@ export function TripPage() {
   const queryClient = useQueryClient();
   const {session} = useSession();
   const {data: view} = useSuspenseQuery(tripQuery(client, tripId));
+  const checking = useIsFetching({queryKey: tripKeys.detail(tripId)}) > 0;
 
   const stage = tripStage(view);
   const owner = isOwner(view, session?.workerId ?? '');
@@ -92,7 +93,13 @@ export function TripPage() {
   return (
     <div className={styles.layout}>
       <div className={styles.work}>
-        <TripHeading view={view} stage={stage} statusRef={statusRef} />
+        <TripHeading
+          view={view}
+          stage={stage}
+          statusRef={statusRef}
+          onCheck={() => void queryClient.invalidateQueries({queryKey: tripKeys.detail(tripId)})}
+          checking={checking}
+        />
         {note && (
           <InformationHighlight variant="caution" role="alert">
             <InformationHighlight.Icon />

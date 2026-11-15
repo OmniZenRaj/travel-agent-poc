@@ -1,4 +1,5 @@
 import type {Ref} from 'react';
+import {TertiaryButton} from '@workday/canvas-kit-react/button';
 import {InformationHighlight} from '@workday/canvas-kit-react/information-highlight';
 import {BodyText, Heading} from '@workday/canvas-kit-react/text';
 import {StatusIndicator} from '@workday/canvas-kit-preview-react/status-indicator';
@@ -28,9 +29,12 @@ interface TripHeadingProps {
   stage: TripStage;
   // Focus lands here after "Request approval" (the page moves it).
   statusRef: Ref<HTMLDivElement>;
+  // The trip is not polled while it waits for an approver: the traveler asks for news instead.
+  onCheck: () => void;
+  checking: boolean;
 }
 
-export function TripHeading({view, stage, statusRef}: TripHeadingProps) {
+export function TripHeading({view, stage, statusRef, onCheck, checking}: TripHeadingProps) {
   const label = showsApproval(stage) && view.approval ? approvalLabel(view.approval, view.names ?? {}) : null;
   const nextStep = nextStepLine(stage, view);
   return (
@@ -46,6 +50,11 @@ export function TripHeading({view, stage, statusRef}: TripHeadingProps) {
             </StatusIndicator>
           )}
           {nextStep && <BodyText size="medium">{nextStep}</BodyText>}
+          {stage === 'approval_pending' && (
+            <TertiaryButton size="small" onClick={onCheck} disabled={checking}>
+              {checking ? 'Checking…' : 'Check for an answer'}
+            </TertiaryButton>
+          )}
         </div>
       )}
       {stage === 'failed' && (

@@ -2,6 +2,7 @@ import {queryOptions, type QueryClient} from '@tanstack/react-query';
 import type {Client} from 'openapi-fetch';
 
 import {ApiError, unwrap} from './client';
+import {freshness, POLL_WHILE_BUSY_MS} from './refreshPolicy';
 import type {paths} from './schema';
 import type {TripView} from './types';
 
@@ -16,12 +17,10 @@ export const tripKeys = {
   me: ['me'],
 } as const;
 
-// While the service works on the trip, look every 2s; while an approver may answer, every 30s.
+// Poll only while the agent works on the trip. An approver may take hours, so a trip waiting for
+// one is not polled: the traveler checks for an answer (TripHeading).
 export function tripPollInterval(view: TripView | undefined): number | false {
-  if (!view) return false;
-  if (view.busy) return 2000;
-  if (view.waiting_for === 'approval') return 30_000;
-  return false;
+  return view?.busy ? POLL_WHILE_BUSY_MS : false;
 }
 
 export const tripQuery = (client: ApiClient, id: string) =>
@@ -30,18 +29,21 @@ export const tripQuery = (client: ApiClient, id: string) =>
     queryFn: async ({signal}) =>
       unwrap(await client.GET('/trips/{trip_id}', {params: {path: {trip_id: id}}, signal})),
     refetchInterval: (query) => tripPollInterval(query.state.data),
+    ...freshness('tripDetail'),
   });
 
 export const tripListQuery = (client: ApiClient) =>
   queryOptions({
     queryKey: tripKeys.list(),
     queryFn: async ({signal}) => unwrap(await client.GET('/trips', {signal})),
+    ...freshness('tripList'),
   });
 
 export const meQuery = (client: ApiClient) =>
   queryOptions({
     queryKey: tripKeys.me,
     queryFn: async ({signal}) => unwrap(await client.GET('/me', {signal})),
+    ...freshness('me'),
   });
 
 export async function openTrip(client: ApiClient): Promise<TripView> {

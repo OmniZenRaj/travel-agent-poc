@@ -21,8 +21,8 @@ describe('tripPollInterval', () => {
   it('polls every 2s while the trip is busy', () => {
     expect(tripPollInterval(view({busy: true}))).toBe(2000);
   });
-  it('polls every 30s while waiting for approval', () => {
-    expect(tripPollInterval(view({waiting_for: 'approval'}))).toBe(30000);
+  it('does not poll while waiting for an approver (the traveler checks for an answer)', () => {
+    expect(tripPollInterval(view({waiting_for: 'approval'}))).toBe(false);
   });
   it('does not poll while waiting for a pick', () => {
     expect(tripPollInterval(view({waiting_for: 'pick'}))).toBe(false);

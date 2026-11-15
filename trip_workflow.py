@@ -351,8 +351,8 @@ def clarify(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     ctx = _traveler(state, runtime)
     worker = worker_in(ctx.tenant_id, ctx.user_id)
     draft = state.draft or TripDraft()
-    if state.origin_from_profile:  # the draft finalize read: the model's, with the home airport intake filled in
-        draft = draft.model_copy(update={"origin": worker.home_airport})
+    if state.origin_from_profile:  # the draft finalize read: the model's, completed by intake's own rule
+        draft, _ = complete(draft, worker.home_airport)
     currency = policy_for(worker, worker.local_date(_now()), POLICY_GROUPS).currency  # as intake read a cap with none
     return _reply(clarification(draft, state.origin_from_profile, state.problems, default_currency=currency))
 
