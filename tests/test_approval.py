@@ -18,10 +18,10 @@ DEFAULT = policy_for(SAM, NOW.date(), POLICY_GROUPS)
 SOON = NOW + dt.timedelta(minutes=5)
 
 
-def opened(offer=None, approver_ids=("W-1000",)):
+def opened(offer=None, approver_ids=("W-1000",), pick="pick_1"):
     offer = offer or make_offer(price="600")  # over the 500 USD cap: out of policy, bookable with approval
     verdict = evaluate(offer, DEFAULT, booked_on=NOW.date())
-    return offer, *open_approval("trip_1", SAM, offer, verdict, approver_ids, NOW)
+    return offer, *open_approval("trip_1", SAM, offer, verdict, approver_ids, NOW, pick_id=pick)
 
 
 def answer(snapshot, **changes):
@@ -70,21 +70,29 @@ def test_the_snapshot_pins_what_is_being_approved():
 def test_every_request_needs_a_persons_approval_whatever_workday_says(workday_action, needed):
     group = DEFAULT.model_copy(update={"approvals": (ApprovalRule(booking_type="air", in_policy=workday_action),)})
     offer = make_offer(price="300")
-    _, request = open_approval("trip_1", SAM, offer, evaluate(offer, group, booked_on=NOW.date()), ("W-1000",), NOW)
+    _, request = open_approval("trip_1", SAM, offer, evaluate(offer, group, booked_on=NOW.date()), ("W-1000",), NOW, pick_id="pick_1")
     assert request.action == needed
 
 
-def test_each_request_gets_its_own_ids():
-    (_, first, first_request), (_, second, second_request) = opened(), opened()
+def test_each_pick_gets_its_own_ids_and_the_same_pick_gets_the_same():
+    (_, first, first_request), (_, second, second_request) = opened(pick="pick_1"), opened(pick="pick_2")
     assert first.snapshot_id != second.snapshot_id and first_request.request_id != second_request.request_id
     assert first.offer_fingerprint == second.offer_fingerprint  # the same content, asked about twice
+
+    # The same pick on the same trip, built again (a step retried after a crash): the same approval.
+    _, again, again_request = opened(pick="pick_1")
+    assert (again.snapshot_id, again_request.request_id) == (first.snapshot_id, first_request.request_id)
+    # The same pick id on another trip is another approval.
+    from approval import approval_ids
+
+    assert approval_ids("trip_2", "pick_1") != approval_ids("trip_1", "pick_1")
 
 
 def test_a_blocked_offer_or_a_request_with_no_approver_cannot_be_opened():
     blocking = DEFAULT.model_copy(update={"approvals": (ApprovalRule(booking_type="air", out_of_policy="block"),)})
     offer = make_offer(price="600")
     with pytest.raises(ValueError, match="blocked by policy"):
-        open_approval("trip_1", SAM, offer, evaluate(offer, blocking, booked_on=NOW.date()), ("W-1000",), NOW)
+        open_approval("trip_1", SAM, offer, evaluate(offer, blocking, booked_on=NOW.date()), ("W-1000",), NOW, pick_id="pick_1")
     with pytest.raises(ValidationError):
         opened(approver_ids=())
     with pytest.raises(ValidationError, match="cannot approve their own trip"):
@@ -122,7 +130,7 @@ def test_an_answer_that_does_not_count_leaves_the_request_pending(who, tenant, c
 def test_an_answer_to_a_cancelled_request_does_not_fit_the_one_that_replaced_it():
     """The same flights at the same price, searched again, have the same fingerprint. Only the
     snapshot id tells the old request's answer from the new one's."""
-    (_, old, _), (_, new, new_request) = opened(), opened()
+    (_, old, _), (_, new, new_request) = opened(pick="pick_1"), opened(pick="pick_2")
     assert old.offer_fingerprint == new.offer_fingerprint
     after, decision, problems = decide(new_request, new, answer(old), "W-1000", EXAMPLE, SOON)
     assert after.status == "pending" and decision is None and problems == ("decision is for a different snapshot",)

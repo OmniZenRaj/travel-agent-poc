@@ -7,7 +7,7 @@ revalidate and commit come with the booking.
 """
 
 import datetime as dt
-import uuid
+import hashlib
 
 from pydantic import ValidationError
 
@@ -35,6 +35,36 @@ def approvers_for(traveler: Worker, group: TravelPolicyGroup) -> tuple[str, ...]
     return tuple(a for a in candidates if a != traveler.worker_id)
 
 
+def participants_for(traveler: Worker, now: dt.datetime) -> tuple[str, ...]:
+    """Who takes part in a traveler's trip: the traveler, and the workers who could approve it
+    under the policy that applies to them today. Fixed on the trip when it is opened; whether an
+    answer counts is still decided when it is given, by the policy version that ruled."""
+    from policy import policy_for
+    from seed import POLICY_GROUPS, worker_in
+
+    try:
+        group = policy_for(traveler, traveler.local_date(now), POLICY_GROUPS)
+    except LookupError:  # a tenant with no policy on file
+        return (traveler.worker_id,)
+    approvers = []
+    for approver_id in approvers_for(traveler, group):
+        try:
+            worker_in(traveler.tenant_id, approver_id)
+        except LookupError:
+            continue  # an approver id that is not a worker in this tenant opens nothing
+        approvers.append(approver_id)
+    return (traveler.worker_id, *approvers)
+
+
+def approval_ids(trip_id: str, pick_id: str) -> tuple[str, str]:
+    """The snapshot id and the request id for one pick on one trip. Derived, not random: a step
+    that is run again for the same pick (after a crash, say) builds the same approval, and the
+    store takes it as the one it already has. `pick_id` is the id of the traveler's
+    `offer_selected` audit event."""
+    digest = hashlib.sha256(f"{trip_id}|{pick_id}".encode()).hexdigest()[:32]
+    return f"snap_{digest}", f"apr_{digest}"
+
+
 def open_approval(
     trip_id: str,
     traveler: Worker,
@@ -42,6 +72,7 @@ def open_approval(
     verdict: PolicyVerdict,
     approver_ids: tuple[str, ...],
     now: dt.datetime,
+    pick_id: str,
 ) -> tuple[ApprovalSnapshot, ApprovalRequest]:
     """The snapshot an approver is asked about, and the request that routes it to them.
 
@@ -52,9 +83,10 @@ def open_approval(
     """
     if not verdict.bookable:
         raise ValueError(f"offer {offer.offer_id} is blocked by policy and cannot be sent for approval")
+    snapshot_id, request_id = approval_ids(trip_id, pick_id)
     snapshot = ApprovalSnapshot(
         tenant_id=traveler.tenant_id,
-        snapshot_id=f"snap_{uuid.uuid4().hex}",
+        snapshot_id=snapshot_id,
         trip_id=trip_id,
         offer_id=offer.offer_id,
         offer_fingerprint=offer.fingerprint,
@@ -64,7 +96,7 @@ def open_approval(
     )
     request = ApprovalRequest(
         tenant_id=traveler.tenant_id,
-        request_id=f"apr_{uuid.uuid4().hex}",
+        request_id=request_id,
         snapshot_id=snapshot.snapshot_id,
         traveler_id=traveler.worker_id,
         action=verdict.required_approval,

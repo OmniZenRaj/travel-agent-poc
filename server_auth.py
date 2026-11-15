@@ -29,10 +29,9 @@ from typing import Any, Literal
 import jwt
 from langgraph_sdk import Auth
 
-from approval import approvers_for
+from approval import participants_for
 from domain_models import CallerIdentity
-from policy import policy_for
-from seed import POLICY_GROUPS, worker_in
+from seed import worker_in
 
 logger = logging.getLogger(__name__)
 
@@ -144,19 +143,7 @@ def _participants(caller: CallerIdentity) -> list[str]:
     is created.
     SHORTCUT: an approver named by a later policy version cannot reach the thread, and the request
     lapses. Real fix: the approval is routed through a Workday business process, not this thread."""
-    worker = worker_in(caller.tenant_id, caller.worker_id)
-    try:
-        group = policy_for(worker, worker.local_date(dt.datetime.now(dt.UTC)), POLICY_GROUPS)
-    except LookupError:
-        return [caller.worker_id]
-    approvers = []
-    for approver_id in approvers_for(worker, group):
-        try:
-            worker_in(caller.tenant_id, approver_id)
-        except LookupError:
-            continue  # an approver id that is not a worker in this tenant opens nothing
-        approvers.append(approver_id)
-    return [caller.worker_id, *approvers]
+    return list(participants_for(worker_in(caller.tenant_id, caller.worker_id), dt.datetime.now(dt.UTC)))
 
 
 def _owner_only(caller: CallerIdentity) -> dict:

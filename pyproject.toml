@@ -5,14 +5,18 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi>=0.163.0",
     "httpx>=0.28.1",
     "langchain>=1.4.8",
     "langchain-aws>=1.9.3",
     "langgraph>=1.2.19",
+    "langgraph-checkpoint-postgres>=3.2.1",
     "langsmith>=0.14.17",
+    "psycopg[binary,pool]>=3.3.9",
     "pyjwt>=2.15.1",
     "python-dotenv>=1.2.4",
     "typesafe-sdk==0.7.2",
+    "uvicorn>=0.30",
 ]
 
 [dependency-groups]
@@ -25,5 +29,8 @@ dev = [
 pythonpath = ["."]
 testpaths = ["tests"]
 # Live tests call Jev and Duffel test mode: `uv run pytest -m live`. The default run leaves them out.
-markers = ["live: calls real services (Jev, Duffel test mode); needs keys in .env"]
-addopts = "-m 'not live'"
+markers = [
+    "live: calls real services (Jev, Duffel test mode); needs keys in .env",
+    "db: needs the local Postgres (docker compose up -d; uv run python db.py local-setup). Run with: uv run pytest -m db",
+]
+addopts = "-m 'not live and not db'"

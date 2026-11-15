@@ -12,6 +12,7 @@ from langgraph.types import Command
 
 import trip_workflow
 from domain_models import ApprovalRule, CallerContext, FlightOffer, SearchResult, TripDraft
+from records import MemoryTripRecords
 from seed import EXAMPLE, GLOBEX, POLICY_GROUPS
 from tests.conftest import NOW, StubVendor, make_offer
 
@@ -43,6 +44,9 @@ class Flow:
             flow.verified += 1
             return {}
 
+        # A store of record of this test's own, on this test's clock.
+        self.records = MemoryTripRecords(now=lambda: flow.now)
+        monkeypatch.setattr(trip_workflow, "get_records", lambda: flow.records)
         monkeypatch.setattr(trip_workflow, "extractor", Extractor())
         monkeypatch.setattr(trip_workflow, "get_vendor", lambda: StubVendor(SearchResult(offers=flow.offers)))
         monkeypatch.setattr(trip_workflow, "_now", lambda: flow.now)

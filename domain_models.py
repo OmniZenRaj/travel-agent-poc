@@ -1770,6 +1770,18 @@ class ApprovalDecision(BusinessObject):
 # with a conditional update (approved -> consumed) in the booking transaction.
 ApprovalRequestStatus = Literal["pending", "approved", "rejected", "expired", "cancelled", "consumed"]
 
+# Every way an approval request may change status; anything else is refused. One table, used by
+# ApprovalRequest, by the in-memory store, and written again as SQL in the database's own trigger
+# (db/migrations/0001_records.sql); a test holds the two together for every pair of statuses.
+APPROVAL_TRANSITIONS: dict[str, frozenset[str]] = {
+    "pending": frozenset({"approved", "rejected", "expired", "cancelled"}),
+    "approved": frozenset({"expired", "cancelled", "consumed"}),  # given, then not used in time, withdrawn, or used
+    "rejected": frozenset(),
+    "expired": frozenset(),
+    "cancelled": frozenset(),
+    "consumed": frozenset(),
+}
+
 
 class ApprovalRequest(BusinessObject):
     """An approval routed to people (in production, a Workday business process step)."""
@@ -1829,10 +1841,10 @@ class ApprovalRequest(BusinessObject):
             late.append("decision arrived after the offer window closed")
         return late
 
-    def _become(self, status: ApprovalRequestStatus, allowed_from: tuple[str, ...]) -> "ApprovalRequest":
-        if self.status not in allowed_from:
+    def _become(self, status: ApprovalRequestStatus, **changes: object) -> "ApprovalRequest":
+        if status not in APPROVAL_TRANSITIONS[self.status]:
             raise ValueError(f"a {self.status} approval request cannot become {status}")
-        return ApprovalRequest.model_validate(self.model_dump() | {"status": status})
+        return ApprovalRequest.model_validate(self.model_dump() | changes | {"status": status})
 
     def decided_by(self, decision: ApprovalDecision, snapshot: ApprovalSnapshot) -> "ApprovalRequest":
         """The only way a pending request becomes approved or rejected. Refuses a decision that
@@ -1840,15 +1852,19 @@ class ApprovalRequest(BusinessObject):
         problems = self.problems_with(decision, snapshot)
         if problems:
             raise ValueError("decision cannot be recorded: " + "; ".join(problems))
-        return self._become("approved" if decision.approved else "rejected", ("pending",))
+        return self._become("approved" if decision.approved else "rejected")
 
     def expired(self) -> "ApprovalRequest":
         """Nobody answered in time, or an approval was not used before its window closed."""
-        return self._become("expired", ("pending", "approved"))
+        return self._become("expired")
 
     def cancelled(self) -> "ApprovalRequest":
         """The traveler moved on (a new request) before the approval was used."""
-        return self._become("cancelled", ("pending", "approved"))
+        return self._become("cancelled")
+
+    def consumed(self, booking_id: str) -> "ApprovalRequest":
+        """A booking used this approval. Once."""
+        return self._become("consumed", consumed_by_booking_id=booking_id)
 
     @property
     def open(self) -> bool:
@@ -1895,6 +1911,96 @@ class ApprovalRequest(BusinessObject):
             elif current_total != snapshot.total:
                 problems.append(f"price changed: approved {snapshot.total}, now {current_total}")
         return tuple(problems)
+
+
+# --- the store of record (records.py) ---
+class ApprovalRecord(BusinessObject):
+    """An approval as the store of record holds it: what was approved (the snapshot), who was
+    asked and where it stands (the request), the flights themselves (the offer: the snapshot
+    carries only its id and fingerprint), and the answer once there is one. The store is the
+    authority: a decision is checked against this, not against a thread's state, and the booking
+    will read this."""
+
+    snapshot: ApprovalSnapshot
+    request: ApprovalRequest
+    offer: FlightOffer
+    decision: ApprovalDecision | None = None
+
+    @model_validator(mode="after")
+    def _one_approval(self) -> Self:
+        parts = [self.snapshot, self.request, *([self.decision] if self.decision else [])]
+        if any(part.tenant_id != self.tenant_id for part in parts):
+            raise ValueError("the record, its snapshot, request and decision must be one tenant's")
+        if self.request.snapshot_id != self.snapshot.snapshot_id or (self.decision and self.decision.snapshot_id != self.snapshot.snapshot_id):
+            raise ValueError("the request and the decision must be for this snapshot")
+        # The fingerprint leaves out the offer's id and expiry on purpose, so each is compared.
+        if (self.offer.offer_id, self.offer.fingerprint, self.offer.total, self.offer.expires_at) != (
+            self.snapshot.offer_id,
+            self.snapshot.offer_fingerprint,
+            self.snapshot.total,
+            self.snapshot.expires_at,
+        ):
+            raise ValueError("the offer is not the one the snapshot pins")
+        if self.snapshot.verdict.required_approval != self.request.action:
+            raise ValueError("the request does not ask for the approval the verdict requires")
+        if self.request.respond_by > self.snapshot.window_closes_at:
+            raise ValueError("the request allows an answer after the offer's window has closed")
+        if self.request.status in ("approved", "rejected", "consumed") and self.decision is None:
+            raise ValueError(f"a {self.request.status} approval needs its decision")
+        if self.request.status == "pending" and self.decision is not None:
+            raise ValueError("a pending approval has no decision")
+        if self.decision is not None:
+            if self.decision.offer_fingerprint != self.snapshot.offer_fingerprint or self.decision.approver_id not in self.request.approver_ids:
+                raise ValueError("the decision is not an approver's answer to this snapshot")
+            # A decision stays on the record after a later cancel or expiry, so it is compared
+            # with the status only while the status is the decision's own.
+            if self.request.status in ("approved", "consumed") and not self.decision.approved:
+                raise ValueError(f"a {self.request.status} approval was not approved by its decision")
+            if self.request.status == "rejected" and self.decision.approved:
+                raise ValueError("a rejected approval was approved by its decision")
+        return self
+
+    @property
+    def snapshot_id(self) -> str:
+        return self.snapshot.snapshot_id
+
+
+class TripRecord(BusinessObject):
+    """Who a trip belongs to, as the store of record holds it. Written once, when the trip is
+    opened: the service decides who may read, message or answer a trip from this, not from the
+    thread's state.
+    SHORTCUT: no name, purpose or status yet (see Trip); and the participants are fixed when the
+    trip is opened. Real fix: with the booking build, and approvals routed by a business process."""
+
+    trip_id: str = Field(min_length=1)
+    owner_id: str = Field(min_length=1)  # the traveler
+    participants: tuple[str, ...]  # the owner, and who could approve their trip when it was opened
+    created_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _owner_takes_part(self) -> Self:
+        if self.owner_id not in self.participants:
+            raise ValueError("a trip's owner is one of its participants")
+        return self
+
+
+class TripView(Fact):
+    """A trip as a participant's screen shows it (trip_service.py). What was said and what is on
+    offer come from the thread; whose trip it is and where its approval stands come from the
+    store of record, so they are right even when the thread's last run failed."""
+
+    trip_id: str
+    owner_id: str
+    participants: tuple[str, ...]
+    messages: tuple[ConversationTurn, ...] = ()
+    options: tuple[FlightOption, ...] = ()  # the offers on show, each with the policy's ruling
+    # What the trip is waiting for, and the id of that pause: an answer must name the pause it
+    # answers, so one meant for an earlier pause cannot be taken for the current one.
+    waiting_for: Literal["pick", "approval"] | None = None
+    pause_id: str | None = None
+    approval: ApprovalRecord | None = None  # the trip's latest approval, if it has had one
+    busy: bool = False  # a run is in progress on this trip right now; look again in a moment
+    failed: bool = False  # the last run stopped part-way; the traveler's next message starts afresh
 
 
 # --- what a paused run shows a client, and what the client sends back ---

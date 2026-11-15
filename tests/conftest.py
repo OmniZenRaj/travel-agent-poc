@@ -8,6 +8,11 @@ import os
 # (load_dotenv does not override a variable that is already set).
 os.environ["LANGSMITH_TRACING"] = "false"
 os.environ["LANGCHAIN_TRACING_V2"] = "false"
+# Nor may a test reach the database by accident: .env names a real one, and a test that used it
+# would leave rows behind and find the last run's. Tests that mean to use it are marked `db` and
+# read the URLs from .env themselves (tests/db_fixtures.py).
+for _name in ("DATABASE_URL", "DATABASE_OWNER_URL", "DATABASE_MASTER_URL"):
+    os.environ[_name] = ""
 from decimal import Decimal
 
 import pytest

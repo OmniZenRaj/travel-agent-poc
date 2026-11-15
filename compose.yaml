@@ -1,0 +1,54 @@
+# The project's own Postgres, for local work. `docker compose up -d`, then
+# `uv run python db.py local-setup` (roles, schemas, tables).
+# Postgres 17: a major version RDS offers. Port 5433 on this machine only; 5432 is often taken.
+services:
+  postgres:
+    image: postgres:17
+    container_name: travelagent-postgres
+    environment:
+      POSTGRES_DB: travelagent
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD in .env (uv run python db.py local-env)}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - travelagent-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d travelagent"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # The trip service in its container, against the database above:
+  #   docker compose --profile api up --build
+  # It reaches the database by its service name on the compose network, which is why that one
+  # host is allowed without TLS. On AWS the URL names the RDS endpoint with sslmode=verify-full.
+  api:
+    profiles: ["api"]
+    build: .
+    image: travelagent-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Only what the service needs, named one by one: the owner's and the master's passwords and
+    # URLs in .env never reach this container.
+    environment:
+      DATABASE_URL: postgresql://travelagent_app:${DATABASE_APP_PASSWORD}@postgres:5432/travelagent
+      DATABASE_PLAINTEXT_HOSTS: postgres
+      AUTH_TOKEN_SECRET: ${AUTH_TOKEN_SECRET}
+      DUFFEL_ACCESS_TOKEN: ${DUFFEL_ACCESS_TOKEN}
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+      JUDGE_BACKEND: ${JUDGE_BACKEND:-}
+      VERIFIER: ${VERIFIER:-}
+      TRAVEL_AGENT_MODEL: ${TRAVEL_AGENT_MODEL:-}
+      LANGSMITH_TRACING: "false"
+      # The model is reached through AWS Bedrock with the developer's own AWS identity, read-only
+      # from this machine. On AWS the task's role supplies it and nothing is mounted.
+      HOME: /awshome
+    volumes:
+      - ${HOME}/.aws:/awshome/.aws:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  travelagent-pgdata:
+    name: travelagent-pgdata

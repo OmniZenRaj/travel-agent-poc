@@ -1,8 +1,12 @@
 .env
+.env.*
 .git
 .venv
-__pycache__
+venv
 web
 temp
-docs
 tests
+docs
+__pycache__
+.langgraph_api
+.pytest_cache

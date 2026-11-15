@@ -11,6 +11,7 @@ Ideas to step through in the debugger:
 """
 
 import datetime as dt
+import functools
 import inspect
 import logging
 import operator
@@ -33,12 +34,13 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field, ValidationError
 
 import domain_models
-from approval import approvers_for, decide, open_approval
+from approval import approval_ids, approvers_for, open_approval, participants_for
 from audit import audit_event, delegate_actor
 from domain_models import (
     Actor,
     ApprovalDecision,
     ApprovalPrompt,
+    ApprovalRecord,
     ApprovalRequest,
     ApprovalSnapshot,
     OfferSelection,
@@ -52,6 +54,7 @@ from domain_models import (
     ConversationTurn,
     FlightSearchRun,
     TripDraft,
+    TripRecord,
     TripRequest,
     VerificationReport,
 )
@@ -66,6 +69,7 @@ from flight_search import (
 from judge import get_judge
 from llm import get_model
 from policy import policy_for, policy_that_ruled
+from records import MemoryTripRecords, RecordConflict, RecordsUnavailable, TripRecords, records_from_env
 from seed import POLICY_GROUPS, WORKERS, worker_in
 from trip import INTAKE_SYSTEM_PROMPT, finalize
 from vendors import VendorError, get_vendor
@@ -167,6 +171,13 @@ def _outsider(trip: CallerContext, caller: CallerContext) -> bool:
     return outside
 
 
+@functools.cache
+def get_records() -> TripRecords:
+    """The store of record for this process, built on first use (like vendors.get_vendor).
+    The store is the authority on an approval: the nodes below ask it and report what it says."""
+    return records_from_env()
+
+
 def _reply(text: str) -> dict:
     """What the graph says to the traveler: shown in `messages`, and kept in `admitted` so it
     survives the next rebuild and the model reads its own earlier answers."""
@@ -215,21 +226,42 @@ def admit(state: TripState, runtime: Runtime[CallerContext]) -> Command[Literal[
             "selected_offer_id": None,
             "waiting_at": None,
         }
-        request = state.approval_request
-        if request is not None and request.open:
+        records, now = get_records(), _now()
+        if trip is None and records.trip(ctx.tenant_id, ctx.trip_id) is None:
+            # The trip goes on record with its first message, unless the service already put it
+            # there. From then on the store, not this state, says whose trip it is.
+            worker = worker_in(ctx.tenant_id, ctx.user_id)
+            records.open_trip(TripRecord(tenant_id=ctx.tenant_id, trip_id=ctx.trip_id, owner_id=ctx.user_id, participants=participants_for(worker, now), created_at=now))
+        # Every approval of this trip that is still open is closed in the store of record, here
+        # and now, before any model is called: the traveler has moved on. The store is asked which
+        # are open, not this thread's state: a step that opened one and then died left it in the
+        # store and not in the state. If the store cannot be reached this message fails here and
+        # nothing has changed.
+        for open_one in (r for r in records.approvals_for_trip(ctx.tenant_id, ctx.trip_id) if r.request.open):
             # Closed as what it is: one whose window has already passed lapsed; otherwise the
-            # traveler cancelled it by moving on. The decision goes with it: an approval that was
-            # given and not used must not sit beside a closed request looking usable.
-            lapsed = bool(request.lateness(_now(), state.approval))
-            update["approval_request"] = request.expired() if lapsed else request.cancelled()
-            update["approval_decision"] = None
-            update["audit"] = _record(
-                ctx,
-                "approval_expired" if lapsed else "approval_cancelled",
-                subject_id=request.snapshot_id,
-                was=request.status,
-                reason="the traveler sent a new message",
-            )
+            # traveler cancelled it by moving on.
+            lapsed = bool(open_one.request.lateness(now, open_one.snapshot))
+            records.move_approval(ctx.tenant_id, open_one.snapshot_id, "expired" if lapsed else "cancelled", actor_id=ctx.user_id)
+        # What goes in this thread's trail is worked out from the difference between the store
+        # and the trail, not from what was moved just now: if this step moved an approval and then
+        # failed, the next try finds it already closed, and must still record that it was.
+        told = {(e.event_type, e.subject_id) for e in state.audit}
+        closed_events: list[AuditEvent] = []
+        for record in records.approvals_for_trip(ctx.tenant_id, ctx.trip_id):
+            event_type = {"cancelled": "approval_cancelled", "expired": "approval_expired"}.get(record.request.status)
+            if event_type and (event_type, record.snapshot_id) not in told:
+                was = "approved" if record.decision is not None else "pending"
+                closed_events += _record(ctx, event_type, subject_id=record.snapshot_id, was=was, reason="the traveler sent a new message")
+        if state.approval is not None:
+            # This thread's state takes what the store now says about its approval. The decision
+            # goes from the state: an approval that was given and not used must not sit beside a
+            # closed request looking usable. The store keeps it.
+            current = records.approval(ctx.tenant_id, state.approval.snapshot_id)
+            if current is not None:
+                update["approval_request"] = current.request
+                update["approval_decision"] = current.decision if current.request.status in ("approved", "rejected") else None
+        if closed_events:
+            update["audit"] = closed_events
         return Command(update=update, goto="intake")
 
     update = {"messages": restored}
@@ -449,6 +481,16 @@ def _run_from_state(state: TripState, ctx: CallerContext) -> FlightSearchRun:
 
 
 def _store(report: VerificationReport) -> None:
+    """Into the store of record when it is a real one; with no database, into the local file as
+    before (the in-memory store would lose it with the process). The report never enters the
+    thread's state. Raises OSError when it could not be stored, either way."""
+    records = get_records()
+    if not isinstance(records, MemoryTripRecords):
+        try:
+            records.put_report(report)
+        except (RecordsUnavailable, ValueError) as e:  # ValueError: text the database cannot hold
+            raise OSError(type(e).__name__) from e
+        return
     VERIFIER_REPORTS.parent.mkdir(parents=True, exist_ok=True)
     with VERIFIER_REPORTS.open("a") as out:
         out.write(report.model_dump_json() + "\n")
@@ -552,15 +594,29 @@ def select_offer(state: TripState, runtime: Runtime[CallerContext]) -> Command[L
 
 
 def request_approval(state: TripState, runtime: Runtime[CallerContext]) -> Command[Literal["decide_approval", "__end__"]]:
-    """Build exactly what the approver is asked to approve, and the request that routes it to them.
-    It does not pause, so it runs once: one snapshot id and one audit event per request."""
+    """Build exactly what the approver is asked to approve and the request that routes it to them,
+    and open it in the store of record. Its ids are derived from the trip and the traveler's pick,
+    so if this step is run again for the same pick the store returns the approval it already has:
+    one approval per pick, however many times the step runs."""
     trip = _traveler(state, runtime)
     now = _now()
     traveler = worker_in(trip.tenant_id, trip.user_id)
     offer, verdict = next((o, v) for o, v in zip(state.offers, state.verdicts) if o.offer_id == state.selected_offer_id)
+    picked = next((e for e in reversed(state.audit) if e.event_type == "offer_selected" and e.subject_id == offer.offer_id), None)
 
-    why_not, text, approvers = None, None, ()
-    if not verdict.bookable:  # cannot happen: a blocked offer is never shown. Refused, not crashed.
+    # First: did this pick already open an approval? If this step ran before and the process died
+    # after the store took it, the answer is yes, and that approval stands whatever the clock or
+    # the policy say now.
+    why_not, text, approvers, existing = None, None, (), None
+    if picked is not None:
+        try:
+            existing = get_records().approval(trip.tenant_id, approval_ids(trip.trip_id, picked.event_id)[0])
+        except RecordsUnavailable:
+            why_not = "the approval could not be recorded"
+            text = "I could not record the approval request just now. Send your request again in a moment."
+    if existing is not None or why_not is not None:
+        pass
+    elif not verdict.bookable:  # cannot happen: a blocked offer is never shown. Refused, not crashed.
         why_not = "policy blocks this offer"
         text = "Your travel policy does not allow booking that flight."
     elif now >= offer.expires_at:
@@ -577,10 +633,21 @@ def request_approval(state: TripState, runtime: Runtime[CallerContext]) -> Comma
         elif not approvers:
             why_not = "no approver on file for this traveler"
             text = "There is no approver on file for you, so I cannot send this for approval. Ask a travel admin."
-    if why_not is None:
+    if existing is not None:
+        snapshot, request = existing.snapshot, existing.request
+    elif why_not is None:
         try:
-            snapshot, request = open_approval(trip.trip_id, traveler, offer, verdict, approvers, now)
-        except ValueError:  # a request the models refuse to build; the checks above should have caught it
+            if picked is None:
+                raise ValueError("no record of the traveler's pick")
+            snapshot, request = open_approval(trip.trip_id, traveler, offer, verdict, approvers, now, pick_id=picked.event_id)
+            # The store's copy is the approval from here on: on a retry it is the one opened the
+            # first time (asked at the first time), not the one just built.
+            stored = get_records().open_approval(ApprovalRecord(tenant_id=trip.tenant_id, snapshot=snapshot, request=request, offer=offer))
+            snapshot, request = stored.snapshot, stored.request
+        except RecordsUnavailable:
+            why_not = "the approval could not be recorded"
+            text = "I could not record the approval request just now. Send your request again in a moment."
+        except (ValueError, RecordConflict):  # a request the models or the store refuse; the checks above should have caught it
             logger.error("approval for offer %s could not be opened", offer.offer_id)
             why_not = "the approval request could not be built"
             text = "I could not send that flight for approval. Send your request again."
@@ -642,36 +709,76 @@ def decide_approval(state: TripState, runtime: Runtime[CallerContext]) -> Comman
     trip, caller, now = state.opened_by, runtime.context, _now()
     if _outsider(trip, caller):
         return Command(goto="decide_approval")  # refused; wait again
-    after, decision, problems = decide(request, snapshot, raw, caller.user_id, caller.tenant_id, now)
+    # The store of record settles the answer, not this thread's state: in one transaction it
+    # reads the approval, checks the answer against it by the approval rules at its own clock,
+    # and moves it. What the traveler and the approver are told is what the store returned. A
+    # lost race, a retry of an answer already recorded, and an approval closed elsewhere all
+    # come back as an ordinary result.
+    try:
+        answered = get_records().answer_approval(trip.tenant_id, snapshot.snapshot_id, raw, approver_id=caller.user_id, approver_tenant=caller.tenant_id)
+        record, outcome, problems = answered
+    except RecordsUnavailable:
+        record, outcome, problems = None, "refused", ("the record of this approval could not be reached; send the answer again",)
+    except (ValueError, RecordConflict):  # an answer the store cannot hold (a NUL character in a comment, say)
+        record, outcome, problems = None, "refused", ("the answer could not be recorded",)
+    except Exception as e:  # noqa: BLE001
+        # Nothing may be raised after a pause. Whatever this was, the approval was not recorded
+        # as decided by this call: refuse, say where to look, and wait.
+        logger.error("answering approval %s failed: %s", snapshot.snapshot_id, type(e).__name__, exc_info=e)
+        record, outcome, problems = None, "refused", ("the answer could not be recorded",)
 
-    if after.status == "expired":
-        event = _record_by_caller(trip, caller, "approval_expired", subject_id=snapshot.snapshot_id, now=now, reason="; ".join(problems))
-        text = "The offer expired before an approver answered, so nothing was approved. Send your request again to see current flights."
-        return Command(update={"approval_request": after, "waiting_at": None, **_reply(text), "audit": event}, goto=END)
-    if decision is None:  # not recorded: the request is still pending, so wait for a rightful answer
+    if outcome in ("refused", "missing"):  # not recorded: wait for a rightful answer
         # SHORTCUT: every refused answer adds an event; nothing limits how many. Real fix: the
-        # server rate-limits a caller, and repeated refusals collapse into one record.
+        # service rate-limits a caller, and repeated refusals collapse into one record.
         event = _record_by_caller(trip, caller, "approval_decision_refused", subject_id=snapshot.snapshot_id, now=now, reason="; ".join(problems))
         return Command(update={"audit": event}, goto="decide_approval")
+    if outcome == "expired":
+        event = _record_by_caller(trip, caller, "approval_expired", subject_id=snapshot.snapshot_id, now=now, reason="; ".join(problems))
+        text = "The offer expired before an approver answered, so nothing was approved. Send your request again to see current flights."
+        return Command(update={"approval_request": record.request, "waiting_at": None, **_reply(text), "audit": event}, goto=END)
+    if outcome == "closed":
+        return _report_closed(trip, caller, record, now)  # someone else got there first
 
+    # Recorded: by this call, or by an earlier try of the same answer whose reply was lost. Either
+    # way what is reported is the stored decision, with the time it was first recorded.
+    stored = record.decision
     event = _record_by_caller(
         trip,
         caller,
         "approval_decided",
         subject_id=snapshot.snapshot_id,
-        now=now,  # the event and the decision carry the same instant
-        request_id=request.request_id,
-        approved=decision.approved,
-        offer_fingerprint=decision.offer_fingerprint,
+        now=stored.decided_at,  # the event and the decision carry the same instant
+        request_id=record.request.request_id,
+        approved=stored.approved,
+        offer_fingerprint=stored.offer_fingerprint,
     )
-    who = _name_of(trip.tenant_id, decision.approver_id)
-    if decision.approved:
+    who = _name_of(trip.tenant_id, stored.approver_id)
+    if stored.approved:
         # SHORTCUT: nothing is booked. Real fix: the booking build (hold, revalidate, commit), which
-        # reads this approval through ApprovalRequest.commit_problems.
+        # reads this approval from the store of record and marks it consumed in its own transaction.
         text = f"{who} approved {offer.airline} at {snapshot.total}. It is ready to book; booking is not built yet."
     else:
-        text = f"{who} did not approve {offer.airline} at {snapshot.total}." + (f" Their comment: {decision.comment}" if decision.comment else "")
-    return Command(update={"approval_request": after, "approval_decision": decision, "waiting_at": None, **_reply(text), "audit": event}, goto=END)
+        text = f"{who} did not approve {offer.airline} at {snapshot.total}." + (f" Their comment: {stored.comment}" if stored.comment else "")
+    return Command(update={"approval_request": record.request, "approval_decision": stored, "waiting_at": None, **_reply(text), "audit": event}, goto=END)
+
+
+def _report_closed(trip: CallerContext, caller: CallerContext, record: ApprovalRecord, now: dt.datetime) -> Command:
+    """The approval is no longer waiting for an answer: decided by someone else, cancelled, or
+    lapsed. Say how it stands, bring this thread's state into line with the store, and end."""
+    status, decision = record.request.status, record.decision
+    if status in ("approved", "rejected") and decision is not None:
+        how = f"{'approved' if decision.approved else 'not approved'} by {_name_of(trip.tenant_id, decision.approver_id)}"
+    else:
+        how = {"cancelled": "cancelled by the traveler", "expired": "past its time", "consumed": "used for a booking"}.get(status, status)
+    event = _record_by_caller(trip, caller, "approval_decision_refused", subject_id=record.snapshot_id, now=now, reason=f"the approval was already {how}")
+    update = {
+        "approval_request": record.request,
+        "approval_decision": decision if status in ("approved", "rejected", "consumed") else None,
+        "waiting_at": None,
+        **_reply(f"This approval was already {how}, so the answer changed nothing."),
+        "audit": event,
+    }
+    return Command(update=update, goto=END)
 
 
 # ----------------------------------------------------------------- routing
@@ -724,9 +831,8 @@ graph = builder.compile()
 def checkpoint_types() -> list[tuple[str, str]]:
     """Every model that can sit in a checkpoint, as the serializer's allowlist wants them. LangGraph
     restores unlisted types today with a warning and says it will refuse them in a later version.
-    SHORTCUT: this covers build_graph() only. The server builds its own serializer, and the one
-    installed (langgraph-api 0.18.0) does not read a msgpack allowlist from langgraph.json. Real
-    fix: give the server this list when a version that reads it is installed."""
+    Used by build_graph() and by the Postgres checkpointer (db.py). The LangGraph dev server
+    builds its own serializer and does not read this list."""
     return sorted(
         (domain_models.__name__, name)
         for name, cls in inspect.getmembers(domain_models, inspect.isclass)
@@ -735,9 +841,13 @@ def checkpoint_types() -> list[tuple[str, str]]:
 
 
 def build_graph(checkpointer=None):
-    """The workflow with somewhere to keep its state between a pause and its answer. In memory by
-    default, for tests and the demo below.
-    SHORTCUT: memory only. Real fix: a Postgres checkpointer (deploy list)."""
+    """The workflow with somewhere to keep its state between a pause and its answer: the
+    checkpointer given, else Postgres when DATABASE_URL is set (db.py), else memory, for tests
+    and the demo below. The service (trip_service.py) always passes one."""
+    if checkpointer is None and os.environ.get("DATABASE_URL", "").strip():
+        import db
+
+        checkpointer = db.checkpointer(checkpoint_types())
     saver = checkpointer or InMemorySaver(serde=JsonPlusSerializer(allowed_msgpack_modules=checkpoint_types()))
     return builder.compile(checkpointer=saver)
 
