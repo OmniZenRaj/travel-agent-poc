@@ -11,6 +11,7 @@ dependencies = [
     "langgraph>=1.2.19",
     "langsmith>=0.14.17",
     "python-dotenv>=1.2.4",
+    "typesafe-sdk==0.7.2",
 ]
 
 [dependency-groups]
@@ -22,3 +23,6 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+# Live tests call Jev and Duffel test mode: `uv run pytest -m live`. The default run leaves them out.
+markers = ["live: calls real services (Jev, Duffel test mode); needs keys in .env"]
+addopts = "-m 'not live'"

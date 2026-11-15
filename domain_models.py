@@ -42,6 +42,7 @@ import hashlib
 import json
 import re
 import zoneinfo
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
@@ -63,7 +64,10 @@ TenantId = Annotated[str, StringConstraints(min_length=1, pattern=r"^[a-z0-9_]+$
 def _date_from_parts(value: object) -> object:
     """[2026, 12, 8] -> date(2026, 12, 8). Anything else is left for Pydantic to validate."""
     if isinstance(value, (list, tuple)) and len(value) == 3 and all(type(part) is int for part in value):
-        return dt.date(*value)
+        try:
+            return dt.date(*value)
+        except (ValueError, OverflowError):  # not a date: let Pydantic refuse it as it would any other value
+            return value
     return value
 
 
@@ -459,13 +463,18 @@ CabinClass = Literal["economy", "premium_economy", "business", "first"]
 CABIN_RANK: dict[str, int] = {"economy": 0, "premium_economy": 1, "business": 2, "first": 3}
 
 
-def parse_duration_hours(duration: str) -> Decimal:
-    """ISO 8601 duration (e.g. PT5H2M, P1DT2H) -> hours. Rejects empty and unparseable values."""
+def parse_duration_minutes(duration: str) -> int:
+    """ISO 8601 duration (e.g. PT5H2M, P1DT2H) -> whole minutes. Rejects empty and unparseable values."""
     m = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:\d+(?:\.\d+)?S)?)?", duration)
     if not m or not any(m.groups()):
         raise ValueError(f"unparseable duration {duration!r}")
     days, hours, minutes = (int(g or 0) for g in m.groups())
-    return Decimal(days * 24 * 60 + hours * 60 + minutes) / 60
+    return days * 24 * 60 + hours * 60 + minutes
+
+
+def parse_duration_hours(duration: str) -> Decimal:
+    """ISO 8601 duration -> hours. Not always exact (PT5H2M is 5.0333...): use minutes to compare."""
+    return Decimal(parse_duration_minutes(duration)) / 60
 
 
 class Baggage(Fact):
@@ -540,6 +549,10 @@ class FlightLeg(Fact):
     @property
     def duration_hours(self) -> Decimal:
         return parse_duration_hours(self.duration)
+
+    @property
+    def duration_minutes(self) -> int:
+        return parse_duration_minutes(self.duration)
 
     @property
     def carriers(self) -> tuple[str, ...]:
@@ -744,6 +757,16 @@ class FlightSearchResult(AgentSchema):
         description="What was left out of the results and why, or why there are none. Always present unless status is ok or needs_input.",
     )
 
+    @classmethod
+    def from_run(cls, run: "FlightSearchRun") -> Self:
+        """The model-facing view of a search: options in place of offers and verdicts."""
+        return cls(
+            status=run.status,
+            options=tuple(FlightOption.from_offer(offer, verdict) for offer, verdict in run.shown),
+            problems=run.problems,
+            note=run.note,
+        )
+
     @model_validator(mode="after")
     def _fields_agree_with_status(self) -> Self:
         if self.status == "ok":
@@ -847,8 +870,10 @@ class TripDraft(AgentSchema):
 
     origin: str | None = Field(default=None, description="IATA airport code, e.g. YVR")
     destination: str | None = Field(default=None, description="IATA airport code, e.g. YYZ")
-    date: dt.date | None = Field(default=None, description="Outbound departure date")
-    return_date: dt.date | None = Field(default=None, description="Return date, only if stated")
+    # StateDate, not dt.date: the graph keeps the draft in its state (the verifier needs what the
+    # model wrote), and a plain date there makes a thread unreadable in Studio. See StateDate.
+    date: StateDate | None = Field(default=None, description="Outbound departure date")
+    return_date: StateDate | None = Field(default=None, description="Return date, only if stated")
     one_way: bool | None = Field(default=None, description="True only if the traveler explicitly said one-way")
     max_price: Decimal | None = Field(default=None, description="Cap on the whole trip, only if stated")
     currency: str | None = Field(default=None, description="ISO 4217 currency of max_price; ignored when there is no max_price")
@@ -1149,6 +1174,15 @@ class FlightRules(Fact):
     changeable: TicketFlexibility = "any"
     out_of_policy_action: ApprovalAction | None = None  # None = use the group's air rule
 
+    @model_validator(mode="after")
+    def _one_step_per_length(self) -> Self:
+        """Two steps at the same length have no single answer; refuse them instead of picking one."""
+        for name in ("highest_cabin_by_duration", "max_price_by_duration"):
+            lengths = [step.min_hours for step in getattr(self, name)]
+            if len(lengths) != len(set(lengths)):
+                raise ValueError(f"{name} has two steps with the same min_hours")
+        return self
+
 
 class CityRateCap(Fact):
     city: str
@@ -1281,6 +1315,215 @@ class RuledOffers(Fact):
     shown: tuple[tuple[FlightOffer, PolicyVerdict], ...] = ()
     expired: int = Field(default=0, ge=0)  # already past expires_at when checked
     blocked: int = Field(default=0, ge=0)  # policy forbids booking them at all
+
+
+class FlightSearchRun(Fact):
+    """Everything one flight search did: what was asked, what was understood, which policy ruled,
+    and the offers shown with the verdict on each. The agent tool answers from a projection of
+    this (FlightSearchResult.from_run); the verifier checks this, so it checks the run the tool
+    answered from and not a copy of it."""
+
+    draft: TripDraft  # what the model wrote, kept even when rejected (a guessed year stays on record)
+    request: TripRequest | None = None  # None: the draft was incomplete or invalid (see problems)
+    problems: tuple[str, ...] = ()
+    shown: tuple[tuple[FlightOffer, PolicyVerdict], ...] = ()
+    status: FlightSearchStatus
+    note: str | None = None
+    # Which policy ruled, and on what date: the traveler's date when the search ran.
+    policy_id: str
+    policy_effective_from: dt.date
+    rules_fingerprint: str
+    evaluated_on: dt.date
+
+    @model_validator(mode="after")
+    def _parts_agree_with_status(self) -> Self:
+        """A run is stored and replayed, so one that contradicts itself must not load."""
+        if self.status == "needs_input":
+            agrees = self.request is None and bool(self.problems) and not self.shown
+        elif self.status == "ok":
+            agrees = self.request is not None and bool(self.shown) and not self.problems
+        else:
+            agrees = self.request is not None and not self.shown and not self.problems and bool(self.note)
+        if not agrees:
+            raise ValueError(f"status {self.status!r} does not fit a run with request={self.request is not None}, {len(self.shown)} shown, {len(self.problems)} problems")
+        return self
+
+
+# ------------------------------------------------------------ verification
+# A verifier checks a finished run and decides nothing. What a judge model reads is an AgentSchema
+# built from internal models, like any other model-facing view; what it answers is a Judgment.
+Speaker = Literal["traveler", "assistant"]
+
+
+class ConversationTurn(AgentSchema):
+    """One turn of the conversation, as a judge reads it."""
+
+    speaker: Speaker = Field(description="Who said it: the traveler, or the assistant asking a clarifying question.")
+    text: str = Field(description="What was said.")
+
+
+class IntakeEvidence(AgentSchema):
+    """What a judge sees to say what the traveler stated. Nothing here comes from the model that
+    extracted the request, so the answers are independent of it."""
+
+    conversation: tuple[ConversationTurn, ...] = Field(description="The conversation in order. Judge only what the traveler said; the assistant's turns are context.")
+    today: dt.date = Field(description="Today's date where the traveler is.")
+    today_weekday: str = Field(description="The day of the week of `today`, e.g. Saturday.")
+
+
+class IntakeCandidates(AgentSchema):
+    """The conversation plus the values the request holds, for a judge to confirm or reject. These
+    answers check a candidate; they are not independent of the extraction."""
+
+    conversation: tuple[ConversationTurn, ...] = Field(description="The conversation in order. Judge only what the traveler said; the assistant's turns are context.")
+    today: dt.date = Field(description="Today's date where the traveler is.")
+    today_weekday: str = Field(description="The day of the week of `today`, e.g. Saturday.")
+    departure_candidate: dt.date = Field(description="The departure date the request holds.")
+    return_candidate: dt.date | None = Field(description="The return date the request holds; null on a one-way trip.")
+    price_limit_candidate: Decimal | None = Field(description="The price limit the request holds; null if it has none.")
+    currency_candidate: str | None = Field(description="ISO 4217 currency of the price limit; null if there is no limit.")
+    origin_city: str | None = Field(description="City of the airport the request departs from; null if not on file.")
+    destination_city: str | None = Field(description="City of the airport the request arrives at; null if not on file.")
+
+    @classmethod
+    def from_run(
+        cls, conversation: tuple[ConversationTurn, ...], today: dt.date, request: TripRequest, cities: dict[str, str]
+    ) -> Self:
+        return cls(
+            conversation=conversation,
+            today=today,
+            today_weekday=today.strftime("%A"),
+            departure_candidate=request.date,
+            return_candidate=request.return_date,
+            price_limit_candidate=request.max_price,
+            currency_candidate=request.currency if request.max_price is not None else None,
+            origin_city=cities.get(request.origin),
+            destination_city=cities.get(request.destination),
+        )
+
+
+def _step_that_applies[T](base: T, steps: Sequence[tuple[Decimal, T]], minutes: int) -> T:
+    """The value of the step with the largest threshold not above `minutes`, else `base`.
+    Written here on its own, not shared with policy.py, on purpose: the cross-check is a second
+    reading of the rule, so a slip in policy.py's step selection shows up as a disagreement."""
+    reached = [(threshold, value) for threshold, value in steps if threshold <= minutes]
+    return max(reached, key=lambda step: step[0])[1] if reached else base
+
+
+class LegFacts(AgentSchema):
+    """One direction of travel, as the facts the cabin rule is checked against."""
+
+    route: str = Field(description="Origin and destination airports, e.g. YVR-YYZ.")
+    minutes: int = Field(description="Total travel time of this leg in whole minutes, connections included.")
+    cabin: CabinClass = Field(description="The highest cabin flown on this leg.")
+    cabin_allowed: CabinClass = Field(description="The highest cabin the policy allows on a leg of this length.")
+
+    @classmethod
+    def from_leg(cls, leg: FlightLeg, rules: "FlightRules") -> Self:
+        # Thresholds are compared in minutes: a leg's length in minutes is exact, in hours it is not.
+        steps = [(step.min_hours * 60, step.cabin) for step in rules.highest_cabin_by_duration]
+        return cls(
+            route=f"{leg.origin}-{leg.destination}",
+            minutes=leg.duration_minutes,
+            cabin=leg.cabin,
+            cabin_allowed=_step_that_applies(rules.highest_cabin, steps, leg.duration_minutes),
+        )
+
+
+class PolicyFacts(AgentSchema):
+    """One offer and the policy limits that apply to it, as exact facts for a judge. Code works out
+    which limit applies (the step for a leg's length) and does the arithmetic (days ahead); the
+    judge compares each fact with its limit. Nothing is rounded: rounding would move an offer
+    across a threshold.
+
+    Measured live on 2026-11-14 (jev-1.13.0): the judge is reliable comparing a fact with a limit,
+    to the cent and the day, and unreliable when it must first pick the step that applies. So the
+    step is resolved here."""
+
+    price: Decimal = Field(description="Total price of the trip, exactly as quoted.")
+    currency: str = Field(description="ISO 4217 currency of `price`.")
+    policy_currency: str = Field(description="ISO 4217 currency the policy's price cap is stated in.")
+    price_cap: Decimal | None = Field(description="The most the policy allows for this trip, in the policy currency; null if it sets no cap.")
+    days_ahead: int = Field(description="Whole days between the booking date and the outbound departure date.")
+    required_days_ahead: int | None = Field(description="Fewest days ahead the policy allows a booking; null if it sets none.")
+    legs: tuple[LegFacts, ...] = Field(description="Each direction of travel: the outbound first, then the return if there is one.")
+
+    @classmethod
+    def from_offer(cls, offer: FlightOffer, group: "TravelPolicyGroup", booked_on: dt.date) -> Self:
+        """Only the rule scope that applies to this offer (domestic or international) is used.
+        Like policy.evaluate, a route of unknown country is read by the domestic rules."""
+        rules = group.air_international if offer.is_international else group.air_domestic
+        longest = max(leg.duration_minutes for leg in offer.legs)  # the cap goes by the longest leg
+        caps = [(step.min_hours * 60, step.max_price) for step in rules.max_price_by_duration]
+        return cls(
+            price=offer.price,
+            currency=offer.currency,
+            policy_currency=group.currency,
+            price_cap=_step_that_applies(rules.max_price, caps, longest),
+            days_ahead=(dt.date.fromisoformat(offer.outbound.depart[:10]) - booked_on).days,
+            required_days_ahead=rules.booking_window_days,
+            legs=tuple(LegFacts.from_leg(leg, rules) for leg in offer.legs),
+        )
+
+
+class Judgment(Fact):
+    """One answer from a judge model: a probability for each possible answer. A yes/no question
+    has the options "true" and "false"."""
+
+    question_id: str
+    subject: str  # what was judged: an offer id, or "request"
+    probabilities: tuple[tuple[str, float], ...]
+    model: str  # the model that answered; thresholds are only valid for the model they were set on
+
+    def probability(self, option: str) -> float:
+        return dict(self.probabilities)[option]
+
+    @property
+    def top(self) -> tuple[str, float]:
+        return max(self.probabilities, key=lambda pair: pair[1])
+
+
+CheckOutcome = Literal["passed", "failed", "uncertain", "not_run", "skipped"]
+
+
+class CheckResult(Fact):
+    """What one check found about one subject. Only "passed" is a pass: a judge unsure of its
+    answer, a check that could not run and one that was skipped each say so."""
+
+    check: str
+    subject: str  # an offer id, "request", or "run"
+    outcome: CheckOutcome
+    detail: str | None = None  # what was expected and what was seen; why it did not run
+
+
+class VerificationReport(BusinessObject):
+    """A verifier's record of one run: every check it was expected to make, what each found, and
+    the evidence it judged, so the report can be replayed and labelled later without anything else.
+    It records; it gates nothing."""
+
+    report_id: str
+    trip_id: str
+    verified_at: AwareDatetime
+    run: FlightSearchRun
+    conversation: tuple[ConversationTurn, ...]
+    today: dt.date  # the traveler's date the conversation was read against
+    expected: tuple[tuple[str, str], ...]  # (check, subject) for every check this run calls for
+    results: tuple[CheckResult, ...]
+    judgments: tuple[Judgment, ...] = ()
+    judge_model: str | None = None  # None: no judge was available
+    catalogue_version: str  # version of the questions asked; a reworded question needs new thresholds
+    bands: tuple[float, float]  # (no at or below, yes at or above) used to read each probability
+
+    @property
+    def clean(self) -> bool:
+        """True only when every expected check ran exactly once and passed. A check that never ran
+        is missing from `results`, so it cannot be mistaken for a pass.
+
+        Clean means no expected check found a problem. It does not mean the answer was a good one:
+        a run that ended in no_results has few checks, and nothing here asks whether there really
+        were no flights."""
+        made = [(r.check, r.subject) for r in self.results]
+        return sorted(made) == sorted(self.expected) and all(r.outcome == "passed" for r in self.results)
 
 
 PolicyExceptionStatus = Literal["requested", "approved", "denied"]
@@ -1664,6 +1907,7 @@ AuditEventType = Literal[
     "itinerary_changed",
     "booking_cancelled",
     "expense_report_drafted",
+    "run_verified",  # the verifier looked at a finished run; subject_id is the report
 ]
 
 

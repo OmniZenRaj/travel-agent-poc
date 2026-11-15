@@ -22,6 +22,8 @@ Rules:
 
 
 REQUIRED = ("origin", "destination", "date")
+# The problem reported when a trip has neither a return date nor an explicit one-way.
+RETURN_MISSING = "return date (or confirm it is one-way)"
 
 _FRIENDLY = {
     "origin": "origin is not a 3-letter airport code",
@@ -46,7 +48,7 @@ def finalize(
     problems = [f for f in REQUIRED if getattr(draft, f) is None]
     # Corporate travel is round trip unless the traveler explicitly says one-way.
     if draft.return_date is None and not draft.one_way:
-        problems.append("return date (or confirm it is one-way)")
+        problems.append(RETURN_MISSING)
     if draft.return_date is not None and draft.one_way:
         problems.append("you said one-way but also gave a return date: which is it?")
     # "Not in the past" is an intake rule, not a model rule: a stored request must still load later.

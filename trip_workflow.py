@@ -1,4 +1,4 @@
-"""The trip workflow: a LangGraph StateGraph. Intake -> (Clarify | Planner -> Policy check).
+"""The trip workflow: a LangGraph StateGraph. Intake -> (Clarify | Planner -> Policy check) -> Verify.
 
 Three ideas to step through in the debugger:
   1. State: one typed object every node reads; a node returns only the keys it changes.
@@ -7,8 +7,13 @@ Three ideas to step through in the debugger:
 """
 
 import datetime as dt
+import logging
 import operator
+import os
+import pathlib
+import traceback
 import uuid
+from collections import Counter
 from typing import Annotated, Literal
 
 from dotenv import load_dotenv
@@ -27,8 +32,11 @@ from domain_models import (
     FlightSearchStatus,
     PolicyVerdict,
     CallerContext,
+    ConversationTurn,
+    FlightSearchRun,
     TripDraft,
     TripRequest,
+    VerificationReport,
 )
 from flight_search import (
     empty_pool_status,
@@ -38,13 +46,16 @@ from flight_search import (
     search_offers,
     skipped_note,
 )
+from judge import get_judge
 from llm import get_model
 from policy import policy_for
 from seed import POLICY_GROUPS, WORKERS, worker_in
 from trip import INTAKE_SYSTEM_PROMPT, finalize
 from vendors import VendorError, get_vendor
+from verifier import verify_run
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 
 # ------------------------------------------------------------------- state
@@ -54,6 +65,7 @@ class TripState(BaseModel):
     messages: Annotated[list[AnyMessage], add_messages] = Field(default_factory=list)
     # Tenant, traveler and trip id are NOT state: no node may change them. They arrive as the run's
     # context (CallerContext), built from the signed-in session, never from the request body or the LLM.
+    draft: TripDraft | None = None  # what the model wrote, before code checked it; kept for the verifier
     request: TripRequest | None = None
     problems: list[str] = Field(default_factory=list)  # missing fields / validation errors from intake
     offers: list[FlightOffer] = Field(default_factory=list)
@@ -118,6 +130,7 @@ def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     else:
         event = _record(ctx, "clarification_requested", problems="; ".join(problems))
     return {
+        "draft": draft,
         "request": request,
         "problems": problems,
         "offers": [],
@@ -215,6 +228,120 @@ def policy_check(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     }
 
 
+# ------------------------------------------------------------------ verify
+# Where the verifier's reports go. Each holds its own evidence, so the file can be labelled later.
+# SHORTCUT: a local file. Real fix: a tenant-scoped store, written with the audit event.
+VERIFIER_REPORTS = pathlib.Path("temp/verifier/reports.jsonl")
+
+
+def _conversation(messages: list[AnyMessage]) -> tuple[ConversationTurn, ...]:
+    """The conversation the request was drawn from: everything up to the traveler's last message.
+    What the assistant said after it (this run's own reply) is not evidence of what they asked."""
+    last_human = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
+    turns = []
+    for m in messages[: last_human + 1]:
+        if isinstance(m, (HumanMessage, AIMessage)) and m.text:
+            turns.append(ConversationTurn(speaker="traveler" if isinstance(m, HumanMessage) else "assistant", text=m.text))
+    return tuple(turns)
+
+
+def _run_from_state(state: TripState, ctx: CallerContext) -> FlightSearchRun:
+    """What this graph run did, in the shape the verifier checks. The agent tool builds the same
+    thing directly (travel_tools.run_flight_search)."""
+    worker = worker_in(ctx.tenant_id, ctx.traveler_id)
+    # Which policy ruled, and on what date, is taken from the ruling itself: the policy check's
+    # audit event of this run. It is there even when the check left nothing to show, and it does
+    # not move if midnight or a policy change falls between the ruling and this node.
+    # The trail holds earlier runs on this thread too. This run's ruling is the last such event
+    # only if nothing from a later intake follows it.
+    ruling = next((e for e in reversed(state.audit) if e.event_type in ("policy_evaluated", "request_captured", "clarification_requested")), None)
+    if ruling is not None and ruling.event_type == "policy_evaluated":
+        detail = dict(ruling.detail)
+        policy = dict(
+            policy_id=ruling.subject_id,
+            policy_effective_from=dt.date.fromisoformat(detail["policy_effective_from"]),
+            rules_fingerprint=detail["rules_fingerprint"],
+            evaluated_on=dt.date.fromisoformat(detail["evaluated_on"]),
+        )
+    else:  # the run ended before any ruling: the policy that applies to the traveler today
+        today = worker.local_date(_now())
+        group = policy_for(worker, today, POLICY_GROUPS)
+        policy = dict(
+            policy_id=group.policy_id,
+            policy_effective_from=group.effective_from,
+            rules_fingerprint=group.rules_fingerprint,
+            evaluated_on=today,
+        )
+    draft = state.draft or TripDraft()
+    if state.request is None:
+        return FlightSearchRun(draft=draft, status="needs_input", problems=tuple(state.problems), **policy)
+    if state.offers:
+        return FlightSearchRun(draft=draft, request=state.request, status="ok", shown=tuple(zip(state.offers, state.verdicts)), note=state.search_note, **policy)
+    note = state.search_note or ("The flight search failed." if state.search_status == "unavailable" else "No flights matched that request.")
+    return FlightSearchRun(draft=draft, request=state.request, status=state.search_status or "no_results", note=note, **policy)
+
+
+def _store(report: VerificationReport) -> None:
+    VERIFIER_REPORTS.parent.mkdir(parents=True, exist_ok=True)
+    with VERIFIER_REPORTS.open("a") as out:
+        out.write(report.model_dump_json() + "\n")
+
+
+def verify(state: TripState, runtime: Runtime[CallerContext]) -> dict:
+    """Shadow mode: look at the finished run, store a report and record one audit event. It changes
+    nothing the traveler sees and never fails the run. VERIFIER=off in the environment skips it.
+
+    The traveler's words go to the judge model's service (see judge.py), and each shown offer is
+    fetched again from the vendor.
+    SHORTCUT: it runs in line, so the run ends later by one vendor call per shown offer and one
+    judge call per within-policy offer plus two. A judge that fails is not asked again in the same
+    run, which bounds the wait to one timeout. Real fix: run it after the reply has gone out,
+    under a deadline.
+    """
+    mode = os.environ.get("VERIFIER", "").strip().lower() or "shadow"
+    if mode != "shadow":
+        # Only "shadow" runs it. A value that is not understood must not send a traveler's words
+        # out: it is treated as off, and said so.
+        if mode != "off":
+            logger.warning("VERIFIER is %r; expected shadow or off. The verifier is off.", mode)
+        return {}
+    ctx = runtime.context
+    try:
+        run = _run_from_state(state, ctx)
+        report = verify_run(ctx, run, _conversation(state.messages), get_vendor(), get_judge(), now=_now())
+        try:
+            _store(report)
+            stored = None
+        except OSError as e:
+            logger.error("verifier report %s was not stored: %s", report.report_id, type(e).__name__)
+            stored = False  # verified, and the summary below stands; only the full report is missing
+        tally = Counter(r.outcome for r in report.results)
+        event = _record(
+            ctx,
+            "run_verified",
+            subject_id=report.report_id,
+            clean=report.clean,
+            checks=len(report.expected),
+            passed=tally["passed"],
+            failed="; ".join(f"{r.check} [{r.subject}]" for r in report.results if r.outcome == "failed") or None,
+            uncertain=tally["uncertain"] or None,
+            not_run=tally["not_run"] or None,
+            skipped=tally["skipped"] or None,
+            judge=report.judge_model or "none",
+            stored=stored,
+        )
+    except Exception as e:  # noqa: BLE001
+        # The verifier only observes: a fault in it must not turn a good run into a failed one.
+        # It is not swallowed either: the audit trail says the run was not verified, and why, and
+        # the log says where. The exception's message is left out of both: it can quote the
+        # traveler's words (a validation error prints the value it refused).
+        frames = traceback.extract_tb(e.__traceback__)[-3:]
+        where = " < ".join(f"{pathlib.Path(f.filename).name}:{f.lineno} {f.name}" for f in reversed(frames))
+        logger.error("verifier failed: %s at %s", type(e).__name__, where)
+        event = _record(ctx, "run_verified", outcome=f"not verified: {type(e).__name__}")
+    return {"audit": event}
+
+
 # ----------------------------------------------------------------- routing
 def after_intake(state: TripState) -> Literal["clarify", "planner"]:
     return "planner" if state.request else "clarify"
@@ -224,8 +351,8 @@ def after_planner(state: TripState) -> Literal["policy_check", "no_results"]:
     return "policy_check" if state.offers else "no_results"
 
 
-def after_policy(state: TripState) -> Literal["no_results", "__end__"]:
-    return END if state.offers else "no_results"
+def after_policy(state: TripState) -> Literal["no_results", "verify"]:
+    return "verify" if state.offers else "no_results"
 
 
 # ------------------------------------------------------------------- graph
@@ -235,13 +362,15 @@ builder.add_node("clarify", clarify)
 builder.add_node("planner", planner)
 builder.add_node("no_results", no_results)
 builder.add_node("policy_check", policy_check)
+builder.add_node("verify", verify)
 
 builder.add_edge(START, "intake")
 builder.add_conditional_edges("intake", after_intake)  # targets come from the Literal return type
-builder.add_edge("clarify", END)
+builder.add_edge("clarify", "verify")
 builder.add_conditional_edges("planner", after_planner)
-builder.add_edge("no_results", END)
+builder.add_edge("no_results", "verify")
 builder.add_conditional_edges("policy_check", after_policy)
+builder.add_edge("verify", END)  # every run is verified on its way out, whichever way it ended
 
 graph = builder.compile()
 

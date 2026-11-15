@@ -18,7 +18,7 @@ from typing import Annotated, Any
 from langchain.tools import InjectedToolArg, ToolRuntime, tool
 from pydantic import Field
 
-from domain_models import CallerContext, FlightOption, FlightSearchResult, TravelerContext, TripDraft
+from domain_models import CallerContext, FlightSearchResult, FlightSearchRun, TravelerContext, TripDraft
 from flight_search import (
     empty_pool_status,
     nothing_left_note,
@@ -69,11 +69,12 @@ UNAVAILABLE = (
 )
 
 
-def search_flights(
+def run_flight_search(
     ctx: CallerContext, draft: TripDraft, vendor: FlightVendor, now: dt.datetime | None = None
-) -> FlightSearchResult:
+) -> FlightSearchRun:
     """Validate what the traveler asked for, search, rule on every offer with their travel policy,
-    and return the bookable options with the ruling on each. Every way this can end has its own status.
+    and return the whole run: the request, the policy that ruled, and the offers shown with the
+    verdict on each. Every way this can end has its own status.
 
     Raises LookupError for an unknown traveler or a tenant with no travel policy: a system fault
     the model cannot fix, so it is not turned into a result.
@@ -86,11 +87,22 @@ def search_flights(
     today = worker.local_date(now)
     group = policy_for(worker, today, POLICY_GROUPS)
 
+    def run(status: str, **parts: object) -> FlightSearchRun:
+        return FlightSearchRun(
+            draft=draft,
+            status=status,
+            policy_id=group.policy_id,
+            policy_effective_from=group.effective_from,
+            rules_fingerprint=group.rules_fingerprint,
+            evaluated_on=today,
+            **parts,
+        )
+
     request, problems = finalize(draft, today=today, default_currency=group.currency)
     if request is None:
         # SHORTCUT: a missing field comes back as its bare name ("origin"). Real fix: finalize
         # returns a sentence for each.
-        return FlightSearchResult(status="needs_input", problems=tuple(problems))
+        return run("needs_input", problems=tuple(problems))
 
     try:
         found = search_offers(request, vendor)
@@ -98,25 +110,32 @@ def search_flights(
         # SHORTCUT: the adapter turns every HTTP error into VendorError, so a request the vendor
         # rejected (an airport code that does not exist) looks like an outage. Real fix: VendorError
         # says whether a retry can help, and a rejected request becomes needs_input.
-        return FlightSearchResult(status="unavailable", note=UNAVAILABLE)
+        return run("unavailable", request=request, note=UNAVAILABLE)
 
     skipped = skipped_note(found, request)
     if not found.offers:
         if empty_pool_status(found) == "unavailable":  # nothing we could read: not "no flights"
-            return FlightSearchResult(status="unavailable", note=f"{skipped}. {UNAVAILABLE}")
-        return FlightSearchResult(status="no_results", note=skipped or "No flights matched that request.")
+            return run("unavailable", request=request, note=f"{skipped}. {UNAVAILABLE}")
+        return run("no_results", request=request, note=skipped or "No flights matched that request.")
 
     ruled = rule_offers(found.offers, group, now, today)
     if not ruled.shown:
         note = "; ".join(filter(None, [nothing_left_note(ruled), skipped]))
-        return FlightSearchResult(status=nothing_shown_status(ruled), note=note)
+        return run(nothing_shown_status(ruled), request=request, note=note)
 
-    # SHORTCUT: the offers are discarded; only the options go back. offer_id is the vendor's global
-    # id, not bound to this tenant, traveler or ruling. Real fix (the hold / booking tool): re-fetch
-    # the offer by id, re-run policy.evaluate for the signed-in traveler, compare fingerprints, and
-    # never accept a price or a ruling from the model.
-    options = tuple(FlightOption.from_offer(offer, verdict) for offer, verdict in ruled.shown)
-    return FlightSearchResult(status="ok", options=options, note=skipped)
+    # SHORTCUT: the run is returned to the caller and not stored. offer_id is the vendor's global
+    # id, not bound to this tenant, traveler or ruling. Real fix (the hold / booking tool): store
+    # the run, re-fetch the offer by id, re-run policy.evaluate for the signed-in traveler, compare
+    # fingerprints, and never accept a price or a ruling from the model.
+    return run("ok", request=request, shown=ruled.shown, note=skipped)
+
+
+def search_flights(
+    ctx: CallerContext, draft: TripDraft, vendor: FlightVendor, now: dt.datetime | None = None
+) -> FlightSearchResult:
+    """What the agent tool returns: the model-facing view of run_flight_search. Only the options
+    go to the model; the offers and verdicts stay in code."""
+    return FlightSearchResult.from_run(run_flight_search(ctx, draft, vendor, now))
 
 
 class SearchFlightsArguments(TripDraft):

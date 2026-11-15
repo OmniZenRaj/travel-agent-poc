@@ -25,17 +25,21 @@ Corporate travel agent POC to learn the Workday Agent Factory stack (LangChain v
 ## Running
 - `uv run python <file>` (deactivate the JevZen venv first). Debug with VS Code "Debug current file" (loads `.env`).
 - `uv run pytest -q` runs the Python tests (`tests/`). Run them before every commit.
+- `uv run pytest -m live -s` runs the live tests (real Jev and Duffel test mode; needs `TYPESAFE_API_KEY` in `.env`). They are left out of the default run. Run them after changing a judge question, and bump `CATALOGUE_VERSION` in `verifier.py` when you reword one.
+- `uv run python verify_cases.py` runs conversations through the real intake model, Duffel and Jev, verifies each run and appends the reports to `temp/verifier/reports.jsonl`.
 - `uv run langgraph dev` serves the graphs in `langgraph.json` (`trip_workflow`, `agent`) on port 2024 and opens LangSmith Studio in the browser (use Chrome; Safari blocks the local connection). Both graphs need a run context: tenant_id, traveler_id, trip_id.
 - `cd web && npm run dev` runs the UI. `npm run build` (tsc + vite) and `npm run lint` (oxlint) must pass before a commit.
 
 ## Layout
 - `domain_models.py`: all Pydantic models, grouped by bounded context. Shared by the graph, adapters and tests. Don't add models elsewhere.
   Every model inherits from one of three bases, never `BaseModel` directly: `BusinessObject` (a record owned by a tenant; carries `tenant_id`), `Fact` (anything else immutable: offers, verdicts, money, rules) and `AgentSchema` (what a language model reads or writes; every field needs a `description`). All three are frozen.
-- `intake_chain.py` (was `day1.py`): the intake step by itself, a plain LangChain chain. `trip_workflow.py` (was `day2.py`): the LangGraph workflow, intake -> clarify or planner -> policy check. `TripState` stays in `trip_workflow.py` because it depends on LangGraph.
+- `intake_chain.py` (was `day1.py`): the intake step by itself, a plain LangChain chain. `trip_workflow.py` (was `day2.py`): the LangGraph workflow, intake -> clarify or planner -> policy check, then verify. `TripState` stays in `trip_workflow.py` because it depends on LangGraph.
 - `policy.py`, `seed.py`, `vendors.py`, `trip.py`, `llm.py`: policy check, Workday-owned seed data, Duffel adapter, intake prompt, model factory.
 - `travel_tools.py`: the tools an AI agent can call. Each is a core function (plain typed Python, unit-tested) plus a `@tool` contract (name, description, arguments). Tenant and traveler come from `CallerContext` through `ToolRuntime`, never from the model. A tool returns an `AgentSchema` built from internal models by a `from_...` constructor.
 - `flight_search.py`: flight search and policy ruling, written once as pure functions; the graph nodes and the flight tool both call it.
 - `agent.py`: a small `create_agent` harness that exercises the tools. A test client, not the product.
+- `judge.py`: judge models behind one `Judge` Protocol. A judge answers a narrow question with a probability per possible answer, not with text. Two adapters: `JevJudge` (TypeSafe's Jev, the default) and `DecisionsJudge` (OpenAI Decisions); `JUDGE_BACKEND=jev|openai_decisions` in `.env` picks one, and a judge that cannot be built reports "not run", it is never swapped for the other. Models are pinned. A judge advises; code decides. Patterns come from `~/DEV/JevZen`.
+- `verifier.py`: the run verifier, in shadow mode: it records what it finds and gates nothing. Exact code checks on a finished search (`verify_options`), what the traveler stated against the request (`verify_intake`), and a second reading of four policy rules (`cross_check_policy`). A check that did not run is never a pass: a report is clean only when every expected check ran once and passed. The graph's last node, `verify`, runs it on every run, stores the report in `temp/verifier/reports.jsonl` and records a `run_verified` audit event; `VERIFIER=off` skips it.
 - `audit.py`: the agent's delegate actor (agent on behalf of a traveler, same tenant) and the audit event builder. Every decision node in the graph records one.
 - `web/`: Vite + React 19 + TypeScript. Uses npm, not uv.
 - `web/src/types.ts` hand-mirrors the Python models. When a model changes, update it by hand until there is a generator.

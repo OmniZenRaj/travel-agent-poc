@@ -1,7 +1,10 @@
 """Vendor adapters: every flight vendor normalizes to FlightOffer behind FlightVendor."""
 
+import datetime as dt
 import functools
 import os
+import re
+import zoneinfo
 from decimal import Decimal
 from typing import Protocol
 
@@ -39,6 +42,15 @@ class FlightVendor(Protocol):
         cabin: CabinClass = "economy",
     ) -> SearchResult:
         """Cheapest first. Raises VendorError when the vendor cannot answer."""
+        ...
+
+    def get_offer(self, offer_id: str, requested_cabin: CabinClass = "economy") -> FlightOffer | None:
+        """The offer as the vendor has it now, or None when the vendor no longer has it. Raises
+        VendorError when the vendor cannot answer, or answers with something unreadable: "could
+        not check" must never read as "gone".
+
+        requested_cabin must be the cabin the original search asked for: an adapter may record it
+        on a segment whose cabin the vendor omits, and the cabin is part of the offer's fingerprint."""
         ...
 
 
@@ -137,6 +149,26 @@ class DuffelVendor:
             skipped_malformed=malformed,
         )
 
+    def get_offer(self, offer_id: str, requested_cabin: CabinClass = "economy") -> FlightOffer | None:
+        # WORKING PATTERN (verified 2026-11-14, live, test mode): GET /air/offers/{id} -> 200 with
+        # the offer under "data"; a freshly searched offer came back with the same fingerprint.
+        # An id Duffel does not know -> 404, errors[0] = invalid_request_error / not_found.
+        # SHORTCUT: what an expired offer returns was not observed (offers live about 30 minutes).
+        # Until it is, only 404 means gone; anything else is "could not check". Real fix: observe
+        # it, then map that status too.
+        # The id goes into the URL path, and the booking gate will pass one that came from a model:
+        # anything but a plain id is refused, so it cannot reach another endpoint or add a query.
+        if not re.fullmatch(r"[A-Za-z0-9_]+", offer_id):
+            raise VendorError(f"{self.name} get_offer refused: not an offer id")
+        try:
+            r = self.client.get(f"/air/offers/{offer_id}")
+            if r.status_code == 404:
+                return None
+            r.raise_for_status()
+            return self._normalize(r.json()["data"], requested_cabin=requested_cabin)
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, AttributeError, ValueError, ArithmeticError) as e:  # ValidationError is a ValueError
+            raise VendorError(f"{self.name} get_offer failed: {type(e).__name__}") from e
+
     def _normalize(self, raw: dict, requested_cabin: CabinClass) -> FlightOffer:
         legs = [self._leg(sl, requested_cabin) for sl in raw["slices"]]
         conditions = raw.get("conditions") or {}
@@ -171,6 +203,37 @@ class DuffelVendor:
         if condition.get("penalty_amount") is None or condition.get("penalty_currency") is None:
             return None
         return Money(amount=Decimal(condition["penalty_amount"]), currency=condition["penalty_currency"])
+
+    @staticmethod
+    def _elapsed(sl: dict) -> str | None:
+        """A slice's travel time, worked out from its own times: the first departure and the last
+        arrival, each in its airport's time zone. None when a time zone is missing or unknown.
+
+        Duffel's `duration` is not used when this can be computed. Seen live in test mode on
+        2026-11-14: for the same offer, the search gave PT4H31M and GET /air/offers/{id} gave
+        PT3H31M (Porter, WestJet, Air Transat, Air Canada out of Vancouver). The times and the
+        time zone data installed here give 4h31m: Vancouver is at UTC-7 in December 2026, and the
+        shorter figure is what an offset of UTC-8 would give. Policy picks a cabin and a price cap
+        by a leg's length, so one flight must have one length, and it must not depend on which
+        endpoint answered.
+        SHORTCUT: this trusts the machine's time zone data to be current. Real fix: pin and update
+        tzdata as a dependency, and alert when it is old."""
+        try:
+            first, last = sl["segments"][0], sl["segments"][-1]
+            depart, arrive = dt.datetime.fromisoformat(first["departing_at"]), dt.datetime.fromisoformat(last["arriving_at"])
+            if depart.tzinfo is not None or arrive.tzinfo is not None:
+                return None  # Duffel sends local times; one that carries an offset is not what this expects
+            depart = depart.replace(tzinfo=zoneinfo.ZoneInfo(first["origin"]["time_zone"]))
+            arrive = arrive.replace(tzinfo=zoneinfo.ZoneInfo(last["destination"]["time_zone"]))
+        except (KeyError, IndexError, TypeError, ValueError, zoneinfo.ZoneInfoNotFoundError):
+            return None
+        # Subtract in UTC. Two times in the same zone subtract as wall-clock time otherwise, which
+        # is an hour out across a daylight-saving change.
+        minutes = round((arrive.astimezone(dt.UTC) - depart.astimezone(dt.UTC)).total_seconds() / 60)
+        if minutes <= 0:
+            return None
+        days, rest = divmod(minutes, 24 * 60)
+        return f"P{f'{days}D' if days else ''}T{rest // 60}H{rest % 60}M"
 
     @staticmethod
     def _leg(sl: dict, requested_cabin: CabinClass) -> FlightLeg:
@@ -216,7 +279,9 @@ class DuffelVendor:
             # Policy judges the highest cabin flown: a business segment must not hide behind an economy one.
             cabin=max((seg.cabin for seg in segments), key=CABIN_RANK.__getitem__),
             cabin_confirmed=cabin_confirmed,
-            duration=sl["duration"],
+            # SHORTCUT: with no time zone on the airports we fall back to the vendor's own figure,
+            # which is known to be unreliable. Real fix: time zones from airport reference data.
+            duration=DuffelVendor._elapsed(sl) or sl["duration"],
             segments=tuple(segments),
         )
 

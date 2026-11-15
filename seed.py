@@ -206,6 +206,12 @@ POLICY_GROUPS: list[TravelPolicyGroup] = [
 ]
 
 
+# City served by each airport the seed data uses. Lets code say "Toronto" for YYZ, so a judge
+# compares the traveler's words with a name instead of recalling what an airport code means.
+# SHORTCUT: three airports. Real fix: airport reference data.
+AIRPORT_CITIES: dict[str, str] = {"YVR": "Vancouver", "YYZ": "Toronto", "SEA": "Seattle"}
+
+
 def worker_in(tenant_id: str, worker_id: str) -> Worker:
     """A worker, looked up inside one tenant. Stands in for a tenant-scoped Workday API call.
 

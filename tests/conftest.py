@@ -65,10 +65,26 @@ def offer():
 class StubVendor():
     """A FlightVendor for tests: returns what it was given and records how it was called."""
 
-    def __init__(self, result: SearchResult | None = None, error: Exception | None = None):
+    def __init__(
+        self,
+        result: SearchResult | None = None,
+        error: Exception | None = None,
+        current: dict[str, FlightOffer | None] | None = None,
+    ):
         self.result = result if result is not None else SearchResult()
         self.error = error
         self.calls = []
+        # What get_offer returns per offer id. An id not listed is returned as it was searched.
+        self.current = current or {}
+        self.fetched = []
+
+    def get_offer(self, offer_id: str, requested_cabin: CabinClass = "economy") -> FlightOffer | None:
+        self.fetched.append((offer_id, requested_cabin))
+        if self.error:
+            raise self.error
+        if offer_id in self.current:
+            return self.current[offer_id]
+        return next((o for o in self.result.offers if o.offer_id == offer_id), None)
 
     def search(
             self,
