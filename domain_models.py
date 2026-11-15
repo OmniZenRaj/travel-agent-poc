@@ -347,6 +347,15 @@ class CallerContext(Fact):
     trip_id: str
 
 
+class CallerIdentity(Fact):
+    """Who a verified sign-in token says the caller is: a worker in a tenant. A claim about a
+    session, checked by the server (server_auth.py), not a stored record. The server builds the
+    run's CallerContext from it; nothing a client sends can change it."""
+
+    tenant_id: TenantId
+    worker_id: str
+
+
 class TravelerContext(AgentSchema):
     """What an agent needs to know about the traveler to plan a trip. No documents, no contact details.
     A view for the model, built from the Worker record and the policy group that applies today."""

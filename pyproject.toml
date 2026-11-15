@@ -10,6 +10,7 @@ dependencies = [
     "langchain-aws>=1.9.3",
     "langgraph>=1.2.19",
     "langsmith>=0.14.17",
+    "pyjwt>=2.15.1",
     "python-dotenv>=1.2.4",
     "typesafe-sdk==0.7.2",
 ]

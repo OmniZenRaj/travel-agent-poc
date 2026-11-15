@@ -53,7 +53,7 @@ def _as_the_server_reads_it(value: object) -> object:
 def test_state_validates_from_the_servers_json_view():
     state = _full_state()
     seen = {name: _as_the_server_reads_it(value) for name, value in state.items() if name != "messages"}
-    loaded = TripState.model_validate({"messages": state["messages"], **seen})
+    loaded = TripState.model_validate({"opened_by": CTX, "messages": state["messages"], **seen})
     assert loaded.request == state["request"]
     assert loaded.draft == state["draft"]
     assert loaded.offers == state["offers"]
@@ -91,7 +91,7 @@ def test_planner_searches_through_the_shared_function(monkeypatch):
 
     stub = StubVendor(SearchResult(offers=(make_offer(),), skipped_over_cap=2, skipped_malformed=1))
     monkeypatch.setattr(trip_workflow, "get_vendor", lambda: stub)
-    state = TripState.model_validate({"messages": [], "request": _full_state()["request"]})
+    state = TripState.model_validate({"opened_by": CTX, "messages": [], "request": _full_state()["request"]})
 
     update = trip_workflow.planner(state, _runtime())
 
@@ -107,7 +107,7 @@ def test_policy_check_drops_expired_offers_and_says_why_nothing_is_left():
     import trip_workflow
 
     expired = make_offer(expires_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
-    state = TripState.model_validate({"messages": [], "request": _full_state()["request"], "offers": [expired]})
+    state = TripState.model_validate({"opened_by": CTX, "messages": [], "request": _full_state()["request"], "offers": [expired]})
 
     update = trip_workflow.policy_check(state, _runtime())
 
@@ -123,7 +123,7 @@ def test_policy_check_records_how_many_it_ruled_on_and_how_many_are_bookable(mon
     monkeypatch.setattr(trip_workflow, "_now", lambda: NOW)
     monkeypatch.setattr(trip_workflow, "POLICY_GROUPS", _blocking(POLICY_GROUPS))
     offers = [make_offer(offer_id="good"), make_offer(offer_id="over", price="900.00"), make_offer(offer_id="old", expires_at=NOW)]
-    state = TripState.model_validate({"messages": [], "request": _full_state()["request"], "offers": offers})
+    state = TripState.model_validate({"opened_by": CTX, "messages": [], "request": _full_state()["request"], "offers": offers})
 
     detail = dict(trip_workflow.policy_check(state, _runtime())["audit"][0].detail)
 
@@ -140,7 +140,7 @@ def _blocking(groups):
 def _said(state_values: dict) -> str:
     import trip_workflow
 
-    state = TripState.model_validate({"messages": [], **state_values})
+    state = TripState.model_validate({"opened_by": CTX, "messages": [], **state_values})
     return trip_workflow.no_results(state)["messages"][0].content
 
 
@@ -151,7 +151,7 @@ def test_a_pool_of_only_unreadable_offers_is_a_failed_search_in_the_graph_too(mo
     from tests.conftest import StubVendor
 
     monkeypatch.setattr(trip_workflow, "get_vendor", lambda: StubVendor(SearchResult(skipped_malformed=20)))
-    state = TripState.model_validate({"messages": [], "request": _full_state()["request"]})
+    state = TripState.model_validate({"opened_by": CTX, "messages": [], "request": _full_state()["request"]})
 
     update = trip_workflow.planner(state, _runtime())
 
@@ -167,7 +167,7 @@ def test_a_vendor_failure_is_a_failed_search(monkeypatch):
     from vendors import VendorError
 
     monkeypatch.setattr(trip_workflow, "get_vendor", lambda: StubVendor(error=VendorError("down")))
-    state = TripState.model_validate({"messages": [], "request": _full_state()["request"]})
+    state = TripState.model_validate({"opened_by": CTX, "messages": [], "request": _full_state()["request"]})
 
     update = trip_workflow.planner(state, _runtime())
 
@@ -182,7 +182,7 @@ def test_every_offer_blocked_is_a_policy_block_not_a_request_to_change(monkeypat
 
     monkeypatch.setattr(trip_workflow, "_now", lambda: NOW)
     monkeypatch.setattr(trip_workflow, "POLICY_GROUPS", _blocking(POLICY_GROUPS))
-    state = TripState.model_validate({"messages": [], "request": _full_state()["request"], "offers": [make_offer(price="900.00")]})
+    state = TripState.model_validate({"opened_by": CTX, "messages": [], "request": _full_state()["request"], "offers": [make_offer(price="900.00")]})
 
     update = trip_workflow.policy_check(state, _runtime())
 
@@ -207,7 +207,7 @@ def test_policy_check_counts_days_from_the_travelers_date(monkeypatch):
 
     monkeypatch.setattr(trip_workflow, "_now", lambda: LATE_EVENING_PACIFIC)
     offer = make_offer(outbound=make_leg(depart="2026-11-17T08:00:00"), expires_at=LATE_EVENING_PACIFIC + dt.timedelta(minutes=30))
-    state = TripState.model_validate({"messages": [], "request": _full_state()["request"], "offers": [offer]})
+    state = TripState.model_validate({"opened_by": CTX, "messages": [], "request": _full_state()["request"], "offers": [offer]})
 
     update = trip_workflow.policy_check(state, _runtime())
 
@@ -228,7 +228,7 @@ def test_intake_reads_the_past_date_rule_and_the_prompt_from_the_travelers_date(
     extractor = Extractor()
     monkeypatch.setattr(trip_workflow, "_now", lambda: LATE_EVENING_PACIFIC)
     monkeypatch.setattr(trip_workflow, "extractor", extractor)
-    state = TripState.model_validate({"messages": [HumanMessage("Vancouver to Toronto tonight, one-way")]})
+    state = TripState.model_validate({"opened_by": CTX, "messages": [HumanMessage("Vancouver to Toronto tonight, one-way")]})
 
     update = trip_workflow.intake(state, _runtime())
 
@@ -262,7 +262,7 @@ def _shown_state(offer) -> TripState:
     group = policy_for(WORKERS["W-1001"], NOW.date(), POLICY_GROUPS)
     draft = TripDraft(origin="YVR", destination="YYZ", date=dt.date(2026, 11, 17), one_way=True)
     return TripState.model_validate(
-        {
+        {"opened_by": CTX, 
             "messages": [HumanMessage("One-way Vancouver to Toronto on November 17."), AIMessage("Here are your options.")],
             "draft": draft,
             "request": TripRequest(origin="YVR", destination="YYZ", date=dt.date(2026, 11, 17)),
@@ -311,7 +311,7 @@ def test_verify_covers_a_run_that_ended_in_a_clarification(shadow):
 
     trip_workflow, _ = shadow
     state = TripState.model_validate(
-        {
+        {"opened_by": CTX, 
             "messages": [HumanMessage("I need to get to Toronto."), AIMessage("Before I search, I need: origin; date.")],
             "draft": TripDraft(destination="YYZ"),
             "problems": ["origin", "date", "return date (or confirm it is one-way)"],
@@ -329,7 +329,7 @@ def test_verify_covers_a_run_with_nothing_to_show(shadow, status, note):
 
     trip_workflow, _ = shadow
     state = TripState.model_validate(
-        {
+        {"opened_by": CTX, 
             "messages": [HumanMessage("One-way Vancouver to Toronto on November 17.")],
             "draft": TripDraft(origin="YVR", destination="YYZ", date=dt.date(2026, 11, 17), one_way=True),
             "request": TripRequest(origin="YVR", destination="YYZ", date=dt.date(2026, 11, 17)),
@@ -386,7 +386,7 @@ def test_the_run_is_dated_by_its_own_ruling_not_by_when_it_is_verified(shadow, m
     ruled_on = dt.date(2026, 11, 10)
     ruling = _record(CTX, "policy_evaluated", subject_id=group.policy_id, policy_effective_from=group.effective_from, rules_fingerprint=group.rules_fingerprint, evaluated_on=ruled_on)
     state = TripState.model_validate(
-        {
+        {"opened_by": CTX, 
             "messages": [HumanMessage("One-way Vancouver to Toronto on November 17.")],
             "draft": TripDraft(origin="YVR", destination="YYZ", date=dt.date(2026, 11, 17), one_way=True),
             "request": TripRequest(origin="YVR", destination="YYZ", date=dt.date(2026, 11, 17)),
@@ -431,7 +431,7 @@ def test_a_fault_is_logged_without_the_words_it_was_about(shadow, monkeypatch, c
 
 def test_a_draft_with_nothing_stated_survives_the_servers_read_path():
     empty = TripDraft(destination="YYZ")
-    assert TripState.model_validate({"messages": [], "draft": _as_the_server_reads_it(empty)}).draft == empty
+    assert TripState.model_validate({"opened_by": CTX, "messages": [], "draft": _as_the_server_reads_it(empty)}).draft == empty
 
 
 # ------------------------------------------------------------ the model returns no draft
@@ -441,7 +441,7 @@ def _intake_with(monkeypatch, extractor) -> dict:
     monkeypatch.setattr(trip_workflow, "_now", lambda: NOW)
     monkeypatch.setattr(trip_workflow, "extractor", extractor)
     state = TripState.model_validate(
-        {"messages": [HumanMessage("Vancouver to Toronto on December 8, back December 11."), HumanMessage("Make that for 3 people.")]}
+        {"opened_by": CTX, "messages": [HumanMessage("Vancouver to Toronto on December 8, back December 11."), HumanMessage("Make that for 3 people.")]}
     )
     return trip_workflow.intake(state, _runtime())
 
@@ -460,7 +460,7 @@ def test_a_model_that_returns_no_draft_asks_the_traveler_to_restate_and_does_not
     assert update["draft"] == TripDraft()
     assert update["audit"][0].event_type == "clarification_requested"
 
-    said = trip_workflow.clarify(TripState.model_validate({"messages": [], "problems": update["problems"]}))["messages"][0].content
+    said = trip_workflow.clarify(TripState.model_validate({"opened_by": CTX, "messages": [], "problems": update["problems"]}))["messages"][0].content
     assert said.startswith("Before I search, I need: your request again in one message")
     assert "origin" not in said  # it does not claim the traveler left anything out
 
@@ -491,7 +491,7 @@ def test_a_run_whose_request_could_not_be_read_is_still_verified(shadow):
     from domain_models import VerificationReport
 
     trip_workflow, _ = shadow
-    state = TripState.model_validate({"messages": [HumanMessage("Vancouver to Toronto.")], "draft": TripDraft(), "problems": [trip_workflow.UNREAD]})
+    state = TripState.model_validate({"opened_by": CTX, "messages": [HumanMessage("Vancouver to Toronto.")], "draft": TripDraft(), "problems": [trip_workflow.UNREAD]})
     (event,) = trip_workflow.verify(state, _runtime())["audit"]
     report = VerificationReport.model_validate_json(trip_workflow.VERIFIER_REPORTS.read_text())
     assert event.event_type == "run_verified" and report.run.status == "needs_input"

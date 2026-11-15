@@ -484,3 +484,37 @@ def test_a_paused_thread_round_trips_through_the_default_graph_without_a_warning
         flow.to_approval()
         flow.answer(flow.approval(), PRIYA)
     assert isinstance(flow.values["offers"][0], FlightOffer)
+
+
+# ------------------------------------------------------------ a resume that is not an answer
+def test_a_step_that_failed_is_not_retried_for_someone_else(flow, monkeypatch):
+    """LangGraph retries a failed node when the thread is resumed, under the resumer's context and
+    without passing admit. The node must not run for that caller as if they were the traveler."""
+
+    class Down:
+        def invoke(self, messages):
+            raise RuntimeError("model unavailable")
+
+    working = trip_workflow.extractor
+    monkeypatch.setattr(trip_workflow, "extractor", Down())
+    with pytest.raises(RuntimeError):
+        flow.say("Vancouver to Toronto on November 17, one way")
+    assert flow.waiting_at == ("intake",) and flow.values["opened_by"] == SAM
+
+    monkeypatch.setattr(trip_workflow, "extractor", working)
+    for other in (PRIYA, LENA):
+        with pytest.raises(PermissionError):
+            flow.answer({"offer_id": "in"}, other)
+        assert flow.drafts_read == 0 and not flow.events("request_captured", "clarification_requested")
+
+    flow.say("Vancouver to Toronto on November 17, one way")  # the traveler carries on
+    assert flow.waiting_at == ("select_offer",) and flow.events("request_captured")[0].actor.on_behalf_of == "W-1001"
+
+
+def test_a_node_that_acts_for_the_traveler_refuses_a_thread_nobody_opened():
+    from langgraph.runtime import Runtime
+
+    state = trip_workflow.TripState.model_validate({"messages": [HumanMessage("Vancouver to Toronto")]})
+    for node in (trip_workflow.intake, trip_workflow.planner, trip_workflow.policy_check, trip_workflow.request_approval):
+        with pytest.raises(PermissionError):
+            node(state, Runtime(context=SAM))

@@ -91,12 +91,14 @@ class TripState(BaseModel):
     # The session that opened this trip. Its user is the traveler, and its tenant and trip id are
     # the trip's. Set by the first run and never changed; every later caller is checked against it,
     # because a later run can arrive under another person's session (an approver's).
-    # SHORTCUT: the trip's owner lives in graph state, and state is not a security boundary: a
-    # client that may send Command(update=...) or call update_state can rewrite it, and the context
-    # itself is whatever the run request carries. The checks in this file are a second line. Real
-    # fix: the server builds the context from the session, refuses update / goto from end users and
-    # decides who may read or resume a thread (LangGraph auth handlers); and the booking step reads
-    # approvals from a store of record, not from this state.
+    # Graph state is not a security boundary: whoever the server lets write it (Command(update=...),
+    # update_state) can rewrite it, and a run's context is whatever the server passes in. The
+    # boundary is server_auth.py, on a server run with langgraph.auth.json: it builds the context
+    # from a signed token, refuses every write to state, and decides who may read, message or
+    # answer a thread. The checks in this file are a second line behind it.
+    # SHORTCUT: on the unsecured dev server (langgraph.json) there is no such boundary, and the
+    # trip's owner and its approval live only in this state. Real fix for the latter: the booking
+    # step reads approvals from a store of record.
     opened_by: CallerContext | None = None
     # The pause this thread is waiting at, if any. Set by the nodes that lead to one and cleared
     # by the ones that end it, so admit can put a pause back without guessing from other fields.
@@ -172,6 +174,18 @@ def _reply(text: str) -> dict:
     return {"messages": [said], "admitted": [said]}
 
 
+def _traveler(state: TripState, runtime: Runtime[CallerContext]) -> CallerContext:
+    """The trip's traveler, for a node that acts for them. The caller of the run must be that
+    traveler. A node can be reached by a run that never passed admit: LangGraph retries a node
+    that failed when the thread is resumed, under whatever context the resume arrives with. So
+    each such node asks again here, and takes who the traveler is from the trip, not the caller.
+    Raising is right here: these nodes do not pause (see the rules above select_offer)."""
+    trip = state.opened_by
+    if trip is None or runtime.context != trip:
+        raise PermissionError("this step runs for the traveler who opened the trip, in their own session")
+    return trip
+
+
 def admit(state: TripState, runtime: Runtime[CallerContext]) -> Command[Literal["intake", "select_offer", "decide_approval", "__end__"]]:
     """Every run that brings input enters here, before any model sees it. Three jobs:
 
@@ -241,8 +255,9 @@ UNREAD = "your request again in one message (where from, where to, and the dates
 
 def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     """LLM: traveler text -> TripDraft. Code: draft -> validated TripRequest, or a list of problems."""
-    ctx = runtime.context  # read-only facts about this run; a node asks for it by adding the parameter
-    worker = worker_in(ctx.tenant_id, ctx.user_id)  # admit has checked that the caller is the traveler
+    # runtime.context: read-only facts about this run; a node asks for it by adding the parameter.
+    ctx = _traveler(state, runtime)
+    worker = worker_in(ctx.tenant_id, ctx.user_id)
     today = worker.local_date(_now())  # the traveler's date, not the server's
     system = SystemMessage(INTAKE_SYSTEM_PROMPT.format(today=today))
     # Models require the conversation to start with the traveler. Drop anything before the first
@@ -300,7 +315,7 @@ def clarify(state: TripState) -> dict:
 def planner(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     """Deterministic: search the vendor with the validated request and rank. The search itself is
     flight_search.search_offers, shared with the agent tool."""
-    ctx = runtime.context
+    ctx = _traveler(state, runtime)
     req = state.request
     try:
         result = search_offers(req, get_vendor())
@@ -351,7 +366,7 @@ def policy_check(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     The ruling is flight_search.rule_offers, shared with the agent tool: drop the expired, rule on
     the whole pool, drop what policy blocks outright, keep the first few.
     """
-    ctx = runtime.context
+    ctx = _traveler(state, runtime)
     now = _now()
     worker = worker_in(ctx.tenant_id, ctx.user_id)
     today = worker.local_date(now)  # the traveler's date, not the server's
@@ -457,7 +472,7 @@ def verify(state: TripState, runtime: Runtime[CallerContext]) -> dict:
         if mode != "off":
             logger.warning("VERIFIER is %r; expected shadow or off. The verifier is off.", mode)
         return {}
-    ctx = runtime.context
+    ctx = _traveler(state, runtime)
     try:
         run = _run_from_state(state, ctx)
         report = verify_run(ctx, run, _conversation(state.messages), get_vendor(), get_judge(), now=_now())
@@ -539,7 +554,7 @@ def select_offer(state: TripState, runtime: Runtime[CallerContext]) -> Command[L
 def request_approval(state: TripState, runtime: Runtime[CallerContext]) -> Command[Literal["decide_approval", "__end__"]]:
     """Build exactly what the approver is asked to approve, and the request that routes it to them.
     It does not pause, so it runs once: one snapshot id and one audit event per request."""
-    trip = state.opened_by
+    trip = _traveler(state, runtime)
     now = _now()
     traveler = worker_in(trip.tenant_id, trip.user_id)
     offer, verdict = next((o, v) for o, v in zip(state.offers, state.verdicts) if o.offer_id == state.selected_offer_id)

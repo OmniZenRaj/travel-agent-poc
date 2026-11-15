@@ -1,0 +1,21 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "trip_workflow": "./trip_workflow.py:graph"
+  },
+  "env": ".env",
+  "auth": {
+    "path": "./server_auth.py:auth",
+    "disable_studio_auth": true
+  },
+  "http": {
+    "disable_store": true,
+    "disable_mcp": true,
+    "disable_ui": true,
+    "cors": {
+      "allow_origins": ["http://localhost:5173"],
+      "allow_methods": ["GET", "POST"],
+      "allow_headers": ["authorization", "content-type"]
+    }
+  }
+}

@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 import domain_models
-from domain_models import AgentSchema, BusinessObject, CallerContext, Fact
+from domain_models import AgentSchema, BusinessObject, CallerContext, CallerIdentity, Fact
 
 BASES = (Fact, BusinessObject, AgentSchema)
 MODELS = [
@@ -28,8 +28,9 @@ def test_model_has_exactly_one_base_and_is_frozen(model):
 
 @pytest.mark.parametrize("model", MODELS, ids=lambda m: m.__name__)
 def test_a_tenant_id_means_business_object(model):
-    """CallerContext is the one exception: it is the run's scope, not a stored record."""
-    if "tenant_id" in model.model_fields and model is not CallerContext:
+    """Two exceptions, neither a stored record: CallerContext is a run's scope, and CallerIdentity
+    is what a sign-in token claims."""
+    if "tenant_id" in model.model_fields and model not in (CallerContext, CallerIdentity):
         assert issubclass(model, BusinessObject)
 
 
