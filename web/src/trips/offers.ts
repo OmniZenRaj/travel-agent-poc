@@ -1,3 +1,5 @@
+import {ApiError} from '../api/client';
+import {isMovedOn} from '../api/trips';
 import type {ApprovalRecord, FlightOption, FlightOptionLeg} from '../api/types';
 
 type OfferLeg = ApprovalRecord['offer']['outbound'];
@@ -14,6 +16,17 @@ export function formatStops(stops: number): string {
   return stops === 1 ? '1 stop' : `${stops} stops`;
 }
 
+// Mirrors FlightLeg.carriers in domain_models.py (the API schema does not carry the property):
+// marketing and operating carrier of each segment, sorted; no segments: the flight number's prefix.
+function carriersOf(leg: OfferLeg): string[] {
+  const codes = new Set<string>();
+  for (const segment of leg.segments) {
+    codes.add(segment.marketing_carrier);
+    if (segment.operating_carrier) codes.add(segment.operating_carrier);
+  }
+  return codes.size > 0 ? [...codes].sort() : [leg.flight.slice(0, 2)];
+}
+
 const legFrom = (leg: OfferLeg): FlightOptionLeg => ({
   origin: leg.origin,
   destination: leg.destination,
@@ -23,11 +36,12 @@ const legFrom = (leg: OfferLeg): FlightOptionLeg => ({
   duration: leg.duration,
   cabin: leg.cabin,
   cabin_confirmed: leg.cabin_confirmed,
-  carriers: [],
+  carriers: carriersOf(leg),
 });
 
 // After a pick the view carries no options; the chosen flight is the approval's own offer,
 // shown with the ruling the approver was given (the snapshot's verdict). Display shape only.
+// `satisfies` makes a new FlightOption field a build error here.
 export function optionFromApproval(approval: ApprovalRecord): FlightOption {
   const {offer, snapshot} = approval;
   return {
@@ -42,5 +56,21 @@ export function optionFromApproval(approval: ApprovalRecord): FlightOption {
     change_fee: offer.change_penalty ?? null,
     in_policy: snapshot.verdict.in_policy,
     reasons: snapshot.verdict.reasons,
-  } as FlightOption;
+  } satisfies FlightOption;
+}
+
+export const MOVED_ON_NOTE = 'This trip moved on. Here is where it stands now.';
+
+export interface ChooseFailure {
+  refetch: boolean;
+  message: string;
+}
+
+// What the screen does when a pick is refused or fails. The service's texts are shown as they are.
+export function chooseFailure(error: unknown): ChooseFailure {
+  if (isMovedOn(error)) return {refetch: true, message: MOVED_ON_NOTE};
+  if (error instanceof ApiError && error.status === 422 && error.detail) {
+    return {refetch: true, message: error.detail};
+  }
+  return {refetch: false, message: 'The request could not be sent. Try again.'};
 }

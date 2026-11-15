@@ -8,12 +8,11 @@ import {system} from '@workday/canvas-tokens-web';
 import {useParams} from 'react-router';
 
 import {useApi} from '../api/ApiProvider.tsx';
-import {ApiError} from '../api/client';
-import {applyView, isMovedOn, requestApproval, tripKeys, tripQuery} from '../api/trips';
+import {applyView, requestApproval, tripKeys, tripQuery} from '../api/trips';
 import type {FlightOption, TripView} from '../api/types';
 import {useSession} from '../auth/session.tsx';
 import {OfferList} from './OfferList.tsx';
-import {optionFromApproval} from './offers';
+import {chooseFailure, optionFromApproval} from './offers';
 import {isOwner, tripStage} from './stage';
 import {TripHeading} from './TripHeading.tsx';
 
@@ -77,15 +76,9 @@ export function TripPage() {
         setFocusRequested(true);
       }
     } catch (error) {
-      if (isMovedOn(error)) {
-        await queryClient.invalidateQueries({queryKey: tripKeys.detail(view.trip_id)});
-        setNote('This trip moved on. Here is where it stands now.');
-      } else if (error instanceof ApiError && error.status === 422 && error.detail) {
-        void queryClient.invalidateQueries({queryKey: tripKeys.detail(view.trip_id)});
-        setNote(error.detail);
-      } else {
-        setNote('The request could not be sent. Try again.');
-      }
+      const failure = chooseFailure(error);
+      if (failure.refetch) await queryClient.invalidateQueries({queryKey: tripKeys.detail(view.trip_id)});
+      setNote(failure.message);
     } finally {
       setWorking(false);
     }
