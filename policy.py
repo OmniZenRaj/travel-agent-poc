@@ -43,12 +43,6 @@ def _highest_cabin(rules: FlightRules, leg: FlightLeg) -> CabinClass:
     return allowed
 
 
-def _carriers(leg: FlightLeg) -> set[str]:
-    """Every airline code on the leg: marketing and operating carriers of each segment."""
-    codes = {c for seg in leg.segments for c in (seg.marketing_carrier, seg.operating_carrier) if c}
-    return codes or {leg.flight[:2]}  # no segments: fall back to the flight number's airline prefix
-
-
 def _max_price(rules: FlightRules, longest_leg_hours: Decimal) -> Decimal | None:
     cap = rules.max_price
     for step in sorted(rules.max_price_by_duration, key=lambda s: s.min_hours):
@@ -83,7 +77,7 @@ def evaluate(offer: FlightOffer, group: TravelPolicyGroup, booked_on: dt.date) -
                 reasons.append(f"{route}: fare brand unknown, cannot rule out basic economy")
             elif "basic" in leg.fare_brand.lower():
                 reasons.append(f"{route}: basic economy fare not allowed")
-        for carrier in sorted(_carriers(leg) & restricted):
+        for carrier in sorted(set(leg.carriers) & restricted):
             reasons.append(f"{route}: {carrier} is a restricted supplier")
 
     cap = _max_price(rules, max(leg.duration_hours for leg in offer.legs))

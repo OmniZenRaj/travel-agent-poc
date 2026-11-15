@@ -72,3 +72,40 @@ def test_thread_history_is_readable_while_a_node_is_pending():
     history = list(builder.compile(checkpointer=reader).get_state_history(config))
 
     assert history[0].next == ("planner",)
+
+
+# ------------------------------------------------- nodes use the shared search logic
+def _runtime():
+    from langgraph.runtime import Runtime
+
+    return Runtime(context=CTX)
+
+
+def test_planner_searches_through_the_shared_function(monkeypatch):
+    import trip_workflow
+    from domain_models import SearchResult
+    from tests.conftest import StubVendor
+
+    stub = StubVendor(SearchResult(offers=(make_offer(),), skipped_over_cap=2, skipped_malformed=1))
+    monkeypatch.setattr(trip_workflow, "vendor", stub)
+    state = TripState.model_validate({"messages": [], "request": _full_state()["request"]})
+
+    update = trip_workflow.planner(state, _runtime())
+
+    assert stub.calls[0]["limit"] == 20 and stub.calls[0]["max_price"] == Decimal("500")
+    assert [o.offer_id for o in update["offers"]] == ["off_1"]
+    assert update["search_note"] == "2 offers were over your 500 USD cap; 1 offer was unreadable as sent by the vendor"
+    assert update["audit"][0].event_type == "offers_searched"
+
+
+def test_policy_check_drops_expired_offers_and_says_why_nothing_is_left():
+    import trip_workflow
+
+    expired = make_offer(expires_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
+    state = TripState.model_validate({"messages": [], "request": _full_state()["request"], "offers": [expired]})
+
+    update = trip_workflow.policy_check(state, _runtime())
+
+    assert update["offers"] == [] and update["verdicts"] == []
+    assert update["search_note"] == "1 offer was no longer on sale"
+    assert update["audit"][0].event_type == "policy_evaluated"

@@ -41,7 +41,9 @@ def test_one_way_with_a_return_date_is_a_question_not_a_round_trip():
 
 
 def test_past_departure_is_caught_at_intake():
-    assert finalize(draft(date=dt.date(2026, 11, 10)), today=TODAY)[1] == ["the departure date is in the past"]
+    assert finalize(draft(date=dt.date(2026, 11, 10)), today=TODAY)[1] == [
+        f"the departure date 2026-11-10 is in the past (today is {TODAY.isoformat()})"
+    ]
     assert finalize(draft(date=TODAY, return_date=TODAY), today=TODAY)[1] == []  # same-day return is a day trip
 
 

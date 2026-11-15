@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from domain_models import FlightLeg, FlightOffer, HotelOffer, Money
+from domain_models import CabinClass, FlightLeg, FlightOffer, HotelOffer, Money, SearchResult
 
 UTC = dt.UTC
 NOW = dt.datetime(2026, 11, 11, 18, 0, tzinfo=UTC)
@@ -60,3 +60,34 @@ def make_hotel(total="920"):
 @pytest.fixture
 def offer():
     return make_offer()
+
+
+class StubVendor():
+    """A FlightVendor for tests: returns what it was given and records how it was called."""
+
+    def __init__(self, result: SearchResult | None = None, error: Exception | None = None):
+        self.result = result if result is not None else SearchResult()
+        self.error = error
+        self.calls = []
+
+    def search(
+            self,
+            origin: str,
+            destination: str,
+            date: str,
+            return_date: str | None = None,
+            max_price: Decimal | None = None,
+            max_stops: int | None = None,
+            currency: str = "USD",
+            limit: int = 5,
+            cabin: CabinClass = "economy",
+        ) -> SearchResult:
+
+        args = dict(locals())
+        args.pop("self")
+        self.calls.append(args)
+
+        if self.error:
+            raise self.error
+
+        return self.result

@@ -29,8 +29,9 @@ from domain_models import (
     TripDraft,
     TripRequest,
 )
+from flight_search import nothing_left_note, rule_offers, search_offers, skipped_note
 from llm import get_model
-from policy import evaluate, policy_for
+from policy import policy_for
 from seed import POLICY_GROUPS, WORKERS, worker_in
 from trip import INTAKE_SYSTEM_PROMPT, finalize
 from vendors import DuffelVendor, FlightVendor, VendorError
@@ -77,14 +78,13 @@ vendor: FlightVendor = DuffelVendor()
 # Default method = tool calling: the one structured-output path every Bedrock model supports.
 extractor = get_model().with_structured_output(TripDraft)
 
-SEARCH_POOL = 20  # how many offers to fetch and rank
-SHOW = 5  # how many to keep after ranking
 
 
 def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     """LLM: traveler text -> TripDraft. Code: draft -> validated TripRequest, or a list of problems."""
     ctx = runtime.context  # read-only facts about this run; a node asks for it by adding the parameter
-    today = dt.date.today()
+    worker = worker_in(ctx.tenant_id, ctx.traveler_id)
+    today = worker.local_date(dt.datetime.now(dt.UTC))  # the traveler's date, not the server's
     system = SystemMessage(INTAKE_SYSTEM_PROMPT.format(today=today))
     # Models require the conversation to start with the traveler. Drop anything before the first
     # human message; with no human message at all there is nothing to extract, so skip the model.
@@ -94,7 +94,7 @@ def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     else:
         draft = extractor.invoke([system, *state.messages[first_human:]])
     # A cap stated without a currency is read in the traveler's policy currency.
-    policy_currency = policy_for(worker_in(ctx.tenant_id, ctx.traveler_id), today, POLICY_GROUPS).currency
+    policy_currency = policy_for(worker, today, POLICY_GROUPS).currency
     request, problems = finalize(draft, today=today, default_currency=policy_currency)
     # A new request invalidates everything derived from the previous one.
     # SHORTCUT: approval and booking_ref are not reset here; that belongs to the approval build,
@@ -112,44 +112,28 @@ def clarify(state: TripState) -> dict:
 
 
 def planner(state: TripState, runtime: Runtime[CallerContext]) -> dict:
-    """Deterministic: search the vendor with the validated request, rank, then cut."""
+    """Deterministic: search the vendor with the validated request and rank. The search itself is
+    flight_search.search_offers, shared with the agent tool."""
     ctx = runtime.context
     req = state.request
     try:
-        result = vendor.search(
-            req.origin,
-            req.destination,
-            req.date.isoformat(),
-            return_date=req.return_date.isoformat() if req.return_date else None,
-            max_price=req.max_price,
-            max_stops=0 if req.nonstop == "require" else None,  # hard constraint = filter
-            currency=req.currency,
-            limit=SEARCH_POOL,
-            cabin=req.cabin,
-        )
+        result = search_offers(req, vendor)
     except VendorError:
         event = _record(ctx, "offers_searched", vendor="duffel", outcome="vendor unavailable")
         return {"offers": [], "search_note": "The flight search is unavailable right now.", "audit": event}
 
-    offers = list(result.offers)  # cheapest first
-    if req.nonstop == "prefer":  # soft constraint = ranking
-        offers.sort(key=lambda o: (o.max_stops > 0, o.price))
-    notes = []
-    if result.skipped_other_currency:
-        notes.append(f"{result.skipped_other_currency} offers priced in another currency were left out")
-    if result.skipped_over_cap:
-        notes.append(f"{result.skipped_over_cap} offers were over your {req.max_price} {req.currency} cap")
-    # The whole ranked pool goes to the policy check; the cut to SHOW happens after it,
+    # The whole ranked pool goes to the policy check; the cut to show happens after it,
     # so blocked offers cannot crowd out a bookable one further down the list.
     event = _record(
         ctx,
         "offers_searched",
         vendor="duffel",
-        returned=len(offers),
+        returned=len(result.offers),
         skipped_other_currency=result.skipped_other_currency or None,
         skipped_over_cap=result.skipped_over_cap or None,
+        skipped_malformed=result.skipped_malformed or None,
     )
-    return {"offers": offers, "search_note": "; ".join(notes) or None, "audit": event}
+    return {"offers": list(result.offers), "search_note": skipped_note(result, req), "audit": event}
 
 
 def no_results(state: TripState) -> dict:
@@ -162,16 +146,16 @@ def no_results(state: TripState) -> dict:
 def policy_check(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     """Deterministic: code, not the model, says what is in policy and what approval it needs.
 
-    Rules on the whole pool, drops what policy blocks outright, then keeps the first SHOW.
+    The ruling is flight_search.rule_offers, shared with the agent tool: drop the expired, rule on
+    the whole pool, drop what policy blocks outright, keep the first few.
     """
     ctx = runtime.context
-    today = dt.date.today()
-    group = policy_for(worker_in(ctx.tenant_id, ctx.traveler_id), today, POLICY_GROUPS)
-    ruled = [(o, evaluate(o, group, booked_on=today)) for o in state.offers]
-    bookable = [(o, v) for o, v in ruled if v.bookable][:SHOW]
-    note = state.search_note
-    if not bookable and ruled:
-        note = "; ".join(filter(None, [note, f"all {len(ruled)} options are blocked by travel policy"]))
+    now = dt.datetime.now(dt.UTC)
+    worker = worker_in(ctx.tenant_id, ctx.traveler_id)
+    today = worker.local_date(now)  # the traveler's date, not the server's
+    group = policy_for(worker, today, POLICY_GROUPS)
+    ruled = rule_offers(tuple(state.offers), group, now, today)
+    note = "; ".join(filter(None, [state.search_note, nothing_left_note(ruled)])) or None
     event = _record(
         ctx,
         "policy_evaluated",
@@ -179,11 +163,17 @@ def policy_check(state: TripState, runtime: Runtime[CallerContext]) -> dict:
         policy_effective_from=group.effective_from,
         rules_fingerprint=group.rules_fingerprint,
         evaluated_on=today,
-        ruled=len(ruled),
-        bookable=sum(v.bookable for _, v in ruled),
-        shown=",".join(o.offer_id for o, _ in bookable) or None,
+        ruled=len(state.offers) - ruled.expired,
+        expired=ruled.expired or None,
+        bookable=len(state.offers) - ruled.expired - ruled.blocked,
+        shown=",".join(o.offer_id for o, _ in ruled.shown) or None,
     )
-    return {"offers": [o for o, _ in bookable], "verdicts": [v for _, v in bookable], "search_note": note, "audit": event}
+    return {
+        "offers": [o for o, _ in ruled.shown],
+        "verdicts": [v for _, v in ruled.shown],
+        "search_note": note,
+        "audit": event,
+    }
 
 
 # ----------------------------------------------------------------- routing

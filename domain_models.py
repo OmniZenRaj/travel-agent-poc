@@ -9,13 +9,14 @@ Sections (one per bounded context; split into files when one grows too large):
   workday     Tenant, Worker, CostCenter, Budget, Worktags, AgentIdentity, Actor, CallerContext,
               TravelerContext  (Workday is system of record)
   traveler    TravelerProfile, TravelDocument, LoyaltyProgram, TravelerPreferences, HotelPreferences, PaymentMethodRef
-  flights     FlightSegment, FlightLeg, FlightOffer, AirlineCredit (vendor adapters normalize to these)
+  flights     FlightSegment, FlightLeg, FlightOffer, SearchResult, AirlineCredit (vendor adapters normalize to these);
+              agent-facing views: MonetaryAmount, FlightOptionLeg, FlightOption, FlightSearchResult
   lodging     HotelOffer
   car         CarOffer
   trip        TripDraft, TripRequest (flight level); TripPlanDraft, TripPlanRequest (trip level);
               HotelRequest, CarRequest, Trip (aggregate root)
   itinerary   ItineraryItem, Itinerary, ItineraryChange
-  policy      TravelPolicyGroup + rules, PolicyVerdict, PolicyException  (shape follows Workday "Set Up Travel Policy")
+  policy      TravelPolicyGroup + rules, PolicyVerdict, RuledOffers, PolicyException  (shape follows Workday "Set Up Travel Policy")
   WOC         VendorHold, ApprovalSnapshot, ApprovalRequest, ApprovalDecision, Booking (commit state machine),
               Cancellation, SpendCommitment
   expenses    SpendAuthorization, Receipt, CardTransaction, ExpenseLine, ExpenseReport
@@ -40,6 +41,7 @@ import datetime as dt
 import hashlib
 import json
 import re
+import zoneinfo
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
@@ -189,7 +191,24 @@ class Worker(BusinessObject):
     company: str  # legal entity
     office: str
     country: str = Field(pattern=r"^[A-Z]{2}$")  # ISO 3166-1 alpha-2; domestic vs international
+    time_zone: str  # IANA name of their location's time zone, e.g. America/Vancouver (Workday: Location "Time Zone")
     home_airport: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+
+    @field_validator("time_zone")
+    @classmethod
+    def _time_zone_exists(cls, v: str) -> str:
+        try:
+            zoneinfo.ZoneInfo(v)
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError) as e:
+            raise ValueError(f"{v!r} is not an IANA time zone name") from e
+        return v
+
+    def local_date(self, now: dt.datetime) -> dt.date:
+        """Today's date where this worker is. "Today" for a traveler is theirs, not the server's:
+        intake ("not in the past") and policy (days booked ahead) both count from it."""
+        if now.tzinfo is None:
+            raise ValueError("now must be timezone-aware")
+        return now.astimezone(zoneinfo.ZoneInfo(self.time_zone)).date()
 
 
 class CostCenter(BusinessObject):
@@ -322,18 +341,39 @@ class CallerContext(Fact):
     trip_id: str
 
 
-class TravelerContext(Fact):
-    """What an agent needs to know about the traveler to plan a trip. No documents, no contact details."""
+class TravelerContext(AgentSchema):
+    """What an agent needs to know about the traveler to plan a trip. No documents, no contact details.
+    A view for the model, built from the Worker record and the policy group that applies today."""
 
-    name: str
-    job_title: str
-    office: str
-    country: str
-    home_airport: str | None
-    cost_center_id: str
-    policy_id: str
-    policy_name: str
-    policy_currency: str
+    name: str = Field(description="The traveler's full name")
+    job_title: str = Field(description="Their job title")
+    office: str = Field(description="The office they are based at")
+    country: str = Field(description="Country they work in, ISO alpha-2, e.g. CA")
+    time_zone: str = Field(description="IANA time zone where the traveler is based, e.g. America/Vancouver")
+    today: dt.date = Field(
+        description="Today's date in the traveler's time zone. Use it to resolve dates the traveler gives without a year, or says relatively (tomorrow, next month)."
+    )
+    home_airport: str | None = Field(description="IATA code of the airport they usually fly from; null if not on file")
+    cost_center_id: str = Field(description="Cost center their travel is charged to")
+    policy_id: str = Field(description="Id of the travel policy group that applies to them today")
+    policy_name: str = Field(description="Name of that travel policy group")
+    policy_currency: str = Field(description="ISO 4217 currency the policy's price caps are stated in")
+
+    @classmethod
+    def from_worker(cls, worker: Worker, group: "TravelPolicyGroup", today: dt.date) -> Self:
+        return cls(
+            name=worker.name,
+            job_title=worker.job_title,
+            office=worker.office,
+            country=worker.country,
+            time_zone=worker.time_zone,
+            today=today,
+            home_airport=worker.home_airport,
+            cost_center_id=worker.cost_center_id,
+            policy_id=group.policy_id,
+            policy_name=group.name,
+            policy_currency=group.currency,
+        )
 
 
 # ---------------------------------------------------------------- traveler
@@ -501,6 +541,13 @@ class FlightLeg(Fact):
     def duration_hours(self) -> Decimal:
         return parse_duration_hours(self.duration)
 
+    @property
+    def carriers(self) -> tuple[str, ...]:
+        """Every airline code on the leg, sorted: the marketing and operating carrier of each segment.
+        More than one means a mixed-airline leg."""
+        codes = {c for seg in self.segments for c in (seg.marketing_carrier, seg.operating_carrier) if c}
+        return tuple(sorted(codes or {self.flight[:2]}))  # no segments: the flight number's airline prefix
+
 
 class FlightOffer(Fact):
     """One priced offer, normalized across vendors. Frozen: an offer is a snapshot (WOC).
@@ -551,6 +598,159 @@ class FlightOffer(Fact):
     def describe(self) -> str:
         legs = " | ".join(f"{l.flight} {l.depart[:16]} stops:{l.stops} {l.cabin}" for l in self.legs)
         return f"{self.airline} {self.price} {self.currency}  {legs}"
+
+
+class SearchResult(Fact):
+    """What a flight vendor search returns: offers plus what was left out and why, so "no flights"
+    is never silent."""
+
+    offers: tuple[FlightOffer, ...] = ()
+    skipped_other_currency: int = 0  # priced in a currency we cannot compare (no FX yet)
+    skipped_over_cap: int = 0
+    skipped_malformed: int = 0  # the vendor sent something we could not normalize
+
+class MonetaryAmount(AgentSchema):
+    """An amount of money with its currency, as a language model reads it. Built from a Money."""
+
+    amount: Decimal = Field(ge=0, description="The amount, as a decimal number in `currency`. Never negative.")
+    currency: str = Field(description="ISO 4217 currency code of `amount`, e.g. USD.")
+
+    @classmethod
+    def from_money(cls, money: Money) -> Self:
+        return cls(amount=money.amount, currency=money.currency)
+
+
+class FlightOptionLeg(AgentSchema):
+    """One direction of travel on a flight option, summarized for a language model. Built from a FlightLeg."""
+
+    origin: str = Field(description="IATA code of the airport this direction departs from, e.g. YVR.")
+    destination: str = Field(description="IATA code of the airport this direction arrives at, e.g. YYZ.")
+    depart: str = Field(description="Departure, local time at the origin airport, ISO 8601 with no timezone.")
+    arrive: str | None = Field(
+        description="Arrival, local time at the destination airport, ISO 8601 with no timezone; null if the vendor did not say."
+    )
+    stops: int = Field(ge=0, description="Number of connections; 0 means nonstop.")
+    duration: str = Field(description="Total travel time including connections, ISO 8601 duration, e.g. PT5H2M.")
+    cabin: CabinClass = Field(
+        description="The highest cabin on any flight in this direction. A trip with one business flight and one economy flight shows business."
+    )
+    cabin_confirmed: bool = Field(
+        description="False when the vendor did not state the cabin, so `cabin` is the cabin that was asked for, not a confirmed fact."
+    )
+    carriers: tuple[str, ...] = Field(
+        description="IATA airline codes of every airline that sells or operates a flight in this direction, e.g. AC, LH. More than one means a mixed-airline trip."
+    )
+
+    @classmethod
+    def from_leg(cls, leg: FlightLeg) -> Self:
+        return cls(
+            origin=leg.origin,
+            destination=leg.destination,
+            depart=leg.depart,
+            arrive=leg.arrive,
+            stops=leg.stops,
+            duration=leg.duration,
+            cabin=leg.cabin,
+            cabin_confirmed=leg.cabin_confirmed,
+            carriers=leg.carriers,
+        )
+
+class FlightOption(AgentSchema):
+    """One bookable flight offer with the travel policy's ruling on it, summarized for a language
+    model. Built from a FlightOffer and its PolicyVerdict. The model explains it and hands back only
+    `offer_id`; nothing else here is ever used to book."""
+
+    offer_id: str = Field(min_length=1, description="Identifies this option. Pass it back unchanged to refer to the option.")
+    airline: str = Field(description="Name of the airline that sells the ticket.")
+    price: MonetaryAmount = Field(description="Total price of the whole trip, all directions and taxes included.")
+    outbound: FlightOptionLeg = Field(description="The flight out.")
+    inbound: FlightOptionLeg | None = Field(description="The return flight; null on a one-way trip.")
+    refundable: bool | None = Field(
+        description="True if the ticket can be refunded before departure, possibly for a fee (see refund_fee); null if the vendor did not say."
+    )
+    changeable: bool | None = Field(
+        description="True if the ticket can be changed before departure, possibly for a fee (see change_fee); null if the vendor did not say."
+    )
+    refund_fee: MonetaryAmount | None = Field(
+        description="Fee to refund before departure. Null means the vendor did not state a fee, not that it is free; an amount of 0 means free."
+    )
+    change_fee: MonetaryAmount | None = Field(
+        description="Fee to change before departure. Null means the vendor did not state a fee, not that it is free; an amount of 0 means free."
+    )
+    in_policy: bool = Field(
+        description="True if the option is within the traveler's travel policy. False does not mean it cannot be booked: it can, with the reasons shown to the approver."
+    )
+    reasons: tuple[str, ...] = Field(default=(), description="Why the option is out of policy; empty when in_policy is true.")
+
+    @classmethod
+    def from_offer(cls, offer: FlightOffer, verdict: "PolicyVerdict") -> Self:
+        """Raises ValueError for a verdict on a different offer, or one that policy blocks: a blocked
+        offer is never an option."""
+        if verdict.offer_id != offer.offer_id:
+            raise ValueError(f"verdict is for offer {verdict.offer_id}, not {offer.offer_id}")
+        if not verdict.bookable:
+            raise ValueError(f"offer {offer.offer_id} is blocked by policy and cannot be shown as an option")
+        return cls(
+            offer_id=offer.offer_id,
+            airline=offer.airline,
+            price=MonetaryAmount.from_money(offer.total),
+            outbound=FlightOptionLeg.from_leg(offer.outbound),
+            inbound=FlightOptionLeg.from_leg(offer.inbound) if offer.inbound is not None else None,
+            refundable=offer.refundable,
+            changeable=offer.changeable,
+            refund_fee=MonetaryAmount.from_money(offer.refund_penalty) if offer.refund_penalty is not None else None,
+            change_fee=MonetaryAmount.from_money(offer.change_penalty) if offer.change_penalty is not None else None,
+            in_policy=verdict.in_policy,
+            reasons=verdict.reasons,
+        )
+
+
+FlightSearchStatus = Literal["ok", "needs_input", "no_results", "blocked_by_policy", "unavailable"]
+
+
+class FlightSearchResult(AgentSchema):
+    """What a flight search tells a language model: a status that says what to do next, and the
+    options, problems or note that go with it. The status and the other fields cannot disagree."""
+
+    status: FlightSearchStatus = Field(
+        description=(
+            "What happened and what to do next. "
+            "ok: present the options. "
+            "needs_input: ask the traveler for what `problems` lists, then search again; do not guess. "
+            "no_results: nothing matched; tell the traveler why (`note`) and suggest changing the request. "
+            "blocked_by_policy: flights exist but the traveler's travel policy forbids all of them; changing "
+            "dates will not help, so suggest a travel admin or a policy exception. "
+            "unavailable: the search itself failed; follow `note`."
+        )
+    )
+    # 5 = flight_search.SHOW; a result is cut to that many before it is built.
+    options: tuple[FlightOption, ...] = Field(
+        default=(),
+        max_length=5,
+        description="Bookable options, nonstop first when the traveler prefers nonstop, then cheapest. Filled only when status is ok.",
+    )
+    problems: tuple[str, ...] = Field(
+        default=(), description="What is missing or wrong in the request. Filled only when status is needs_input."
+    )
+    note: str | None = Field(
+        default=None,
+        description="What was left out of the results and why, or why there are none. Always present unless status is ok or needs_input.",
+    )
+
+    @model_validator(mode="after")
+    def _fields_agree_with_status(self) -> Self:
+        if self.status == "ok":
+            agrees = bool(self.options) and not self.problems
+        elif self.status == "needs_input":
+            agrees = bool(self.problems) and not self.options
+        else:
+            agrees = bool(self.note) and not self.options and not self.problems
+        if not agrees:
+            raise ValueError(
+                f"status {self.status!r} does not fit: {len(self.options)} options, {len(self.problems)} problems, "
+                f"note {'present' if self.note else 'missing'}"
+            )
+        return self
 
 
 class AirlineCredit(Fact):
@@ -1060,6 +1260,15 @@ class PolicyVerdict(Fact):
         what Workday's policy said, for the audit trail.
         """
         return self.action if self.action in ("pre_booking", "block") else "hard"
+
+
+class RuledOffers(Fact):
+    """The policy check's result for a pool of offers: what may be shown, and how many were dropped
+    and why, so the caller can tell "blocked by policy" from "nothing left"."""
+
+    shown: tuple[tuple[FlightOffer, PolicyVerdict], ...] = ()
+    expired: int = Field(default=0, ge=0)  # already past expires_at when checked
+    blocked: int = Field(default=0, ge=0)  # policy forbids booking them at all
 
 
 PolicyExceptionStatus = Literal["requested", "approved", "denied"]

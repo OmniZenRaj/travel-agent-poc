@@ -39,8 +39,7 @@ def finalize(
     Returns (request, []) when usable, or (None, problems) where problems are
     missing field names or plain-language issues to put to the traveler.
 
-    today: the traveler's current date. SHORTCUT: callers pass the server's date; real fix is the
-    traveler's timezone. default_currency: used when the traveler named no currency
+    today: the traveler's current date (Worker.local_date), not the server's. default_currency: used when the traveler named no currency
     (callers pass the traveler's policy currency).
     """
     today = today or dt.date.today()
@@ -52,7 +51,8 @@ def finalize(
         problems.append("you said one-way but also gave a return date: which is it?")
     # "Not in the past" is an intake rule, not a model rule: a stored request must still load later.
     if draft.date is not None and draft.date < today:
-        problems.append("the departure date is in the past")
+        # Say both dates: an agent that guessed the year can correct itself from this alone.
+        problems.append(f"the departure date {draft.date.isoformat()} is in the past (today is {today.isoformat()})")
     if problems:
         return None, problems
 

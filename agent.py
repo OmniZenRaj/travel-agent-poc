@@ -7,6 +7,7 @@ Run it to see which tool the model picks, the arguments it sends and what the to
 and "tools" (run the calls). It loops between them until the model answers without a tool call.
 """
 
+import datetime as dt
 import uuid
 
 from dotenv import load_dotenv
@@ -22,7 +23,8 @@ load_dotenv()
 
 SYSTEM_PROMPT = (
     "You are a corporate travel assistant. Use the tools to look things up; never guess facts about "
-    "the traveler, policy or prices. If no tool can answer, say so. Keep answers short."
+    "the traveler, policy or prices. If no tool can answer, say so. Keep answers short. "
+    f"Today is {dt.date.today().isoformat()}; a date with no year means the next time that date comes."
 )
 
 # context_schema: the type of the per-run context. Tools read it through ToolRuntime; the model never sees it.
@@ -52,3 +54,6 @@ if __name__ == "__main__":
     run("W-1001", "Which airport do I usually fly from, and which travel policy am I on?")
     run("W-2001", "What is my home airport?")
     run("W-1001", "What is the weather in Toronto today?")  # no tool fits: the agent should say so
+    # Real Duffel search in test mode, ruled on with the traveler's policy.
+    run("W-1001", "Find me a flight from Vancouver to Toronto on December 8, coming back December 11.")
+    run("W-1001", "I need to get to Toronto next month.")  # incomplete: the tool returns needs_input

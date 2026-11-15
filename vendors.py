@@ -1,11 +1,12 @@
 """Vendor adapters: every flight vendor normalizes to FlightOffer behind FlightVendor."""
 
+import functools
 import os
 from decimal import Decimal
 from typing import Protocol
 
 import httpx
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import ValidationError
 
 from domain_models import (
     CABIN_RANK,
@@ -16,22 +17,12 @@ from domain_models import (
     FlightSegment,
     HoldTerms,
     Money,
+    SearchResult,
 )
 
 
 class VendorError(Exception):
     """The vendor could not answer (network, timeout, HTTP error). Callers degrade; they do not crash."""
-
-
-class SearchResult(BaseModel):
-    """Offers plus what was left out and why, so "no flights" is never silent."""
-
-    model_config = ConfigDict(frozen=True)
-
-    offers: tuple[FlightOffer, ...] = ()
-    skipped_other_currency: int = 0  # priced in a currency we cannot compare (no FX yet)
-    skipped_over_cap: int = 0
-    skipped_malformed: int = 0  # the vendor sent something we could not normalize
 
 
 class FlightVendor(Protocol):
@@ -225,6 +216,14 @@ class DuffelVendor:
             duration=sl["duration"],
             segments=tuple(segments),
         )
+
+
+@functools.cache
+def get_vendor() -> FlightVendor:
+    """The flight vendor, built on first use. DuffelVendor reads its token when constructed, so a
+    module that only imports this (tools, tests) does not need the token.
+    SHORTCUT: one vendor in test mode for every tenant. Real fix: choose by Tenant.vendor_mode."""
+    return DuffelVendor()
 
 
 if __name__ == "__main__":

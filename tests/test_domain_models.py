@@ -436,3 +436,177 @@ def test_commitment_starts_reserved_without_a_booking():
 def test_garbage_departure_time_is_rejected_when_the_leg_is_built():
     with pytest.raises(ValidationError):
         make_leg(depart="tomorrow morning")
+
+
+def test_leg_carriers_are_every_airline_on_the_leg():
+    from domain_models import FlightSegment
+
+    def seg(marketing, operating=None):
+        return FlightSegment(
+            origin="YVR", destination="YYZ", marketing_carrier=marketing, operating_carrier=operating,
+            flight_number="100", depart="2026-11-17T08:00:00", arrive="2026-11-17T15:00:00", cabin="economy",
+        )
+
+    assert make_leg(segments=(seg("AC"), seg("LH", operating="CL"))).carriers == ("AC", "CL", "LH")
+    assert make_leg().carriers == ("AC",)  # no segments: the flight number's airline prefix
+
+
+# ---------------------------------------------------------- agent-facing views
+def test_monetary_amount_is_money_as_a_model_reads_it():
+    from domain_models import MonetaryAmount, Money
+
+    shown = MonetaryAmount.from_money(make_offer().total)
+    assert (shown.amount, shown.currency) == (Decimal("300.00"), "USD")
+    assert shown.model_dump(mode="json") == {"amount": "300.00", "currency": "USD"}  # a string, never a float
+    assert MonetaryAmount.from_money(Money(amount=Decimal("0"), currency="CAD")).amount == 0  # free is allowed
+    with pytest.raises(ValidationError):
+        MonetaryAmount(amount=Decimal("-1"), currency="USD")
+
+
+def test_flight_option_leg_carries_every_field_of_the_leg():
+    from domain_models import FlightOptionLeg
+
+    leg = make_leg(arrive="2026-11-17T15:02:00", cabin="business", cabin_confirmed=False)
+    shown = FlightOptionLeg.from_leg(leg)
+    assert shown.model_dump() == dict(
+        origin="YVR",
+        destination="YYZ",
+        depart="2026-11-17T08:00:00",
+        arrive="2026-11-17T15:02:00",
+        stops=0,
+        duration="PT5H2M",
+        cabin="business",
+        cabin_confirmed=False,
+        carriers=("AC",),
+    )
+    # Nothing on the view that is not on the leg: every field name must exist on FlightLeg.
+    assert all(hasattr(leg, name) for name in FlightOptionLeg.model_fields)
+
+
+# FlightOption: one offer plus its ruling.
+def _ruling(offer, **change):
+    """A verdict for the offer from the real policy check, optionally altered."""
+    from policy import evaluate, policy_for
+    from seed import POLICY_GROUPS, WORKERS
+
+    on = dt.date(2026, 11, 3)
+    verdict = evaluate(offer, policy_for(WORKERS["W-1001"], on, POLICY_GROUPS), booked_on=on)
+    return verdict.model_copy(update=change) if change else verdict
+
+
+def test_flight_option_is_the_offer_plus_its_ruling():
+    from domain_models import FlightOption, Money
+
+    offer = make_offer(
+        inbound=make_leg(origin="YYZ", destination="YVR"),
+        refundable=True,
+        changeable=None,
+        refund_penalty=Money(amount=Decimal("40.00"), currency="CAD"),
+    )
+    verdict = _ruling(offer)
+    option = FlightOption.from_offer(offer, verdict)
+
+    assert option.offer_id == offer.offer_id and option.airline == "Air Canada"
+    assert (option.price.amount, option.price.currency) == (Decimal("300.00"), "USD")
+    assert (option.outbound.origin, option.inbound.origin) == ("YVR", "YYZ")
+    assert (option.refundable, option.changeable) == (True, None)
+    assert (option.refund_fee.amount, option.refund_fee.currency) == (Decimal("40.00"), "CAD")  # its own currency
+    assert option.change_fee is None  # not stated is not free
+    assert (option.in_policy, option.reasons) == (verdict.in_policy, verdict.reasons)
+
+
+def test_flight_option_for_a_one_way_has_no_inbound():
+    from domain_models import FlightOption
+
+    offer = make_offer()
+    assert FlightOption.from_offer(offer, _ruling(offer)).inbound is None
+
+
+def test_an_out_of_policy_but_bookable_offer_is_still_an_option():
+    from domain_models import FlightOption
+
+    offer = make_offer()
+    option = FlightOption.from_offer(offer, _ruling(offer, in_policy=False, reasons=("over the cap",), action="hard"))
+    assert (option.in_policy, option.reasons) == (False, ("over the cap",))
+
+
+def test_flight_option_refuses_a_verdict_for_another_offer_or_a_blocked_one():
+    from domain_models import FlightOption
+
+    offer = make_offer()
+    with pytest.raises(ValueError, match="verdict is for offer other"):
+        FlightOption.from_offer(offer, _ruling(offer, offer_id="other"))
+    with pytest.raises(ValueError, match="blocked by policy"):
+        FlightOption.from_offer(offer, _ruling(offer, action="block"))
+
+
+# FlightSearchResult: the status and the other fields cannot disagree.
+def _option():
+    from domain_models import FlightOption
+
+    offer = make_offer()
+    return FlightOption.from_offer(offer, _ruling(offer))
+
+
+def test_flight_search_result_accepts_each_consistent_state():
+    from domain_models import FlightSearchResult
+
+    assert FlightSearchResult(status="ok", options=(_option(),), note="2 offers were over your cap").options
+    assert FlightSearchResult(status="needs_input", problems=("return date",)).problems
+    for status in ("no_results", "blocked_by_policy", "unavailable"):
+        assert FlightSearchResult(status=status, note="why").note == "why"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        dict(status="ok"),  # nothing to present
+        dict(status="ok", problems=("return date",)),
+        dict(status="needs_input"),  # nothing to ask
+        dict(status="no_results"),  # no reason given
+        dict(status="blocked_by_policy"),
+        dict(status="unavailable"),
+        dict(status="unavailable", note="down", problems=("origin",)),
+        dict(status="made_up", note="x"),
+    ],
+    ids=lambda f: "-".join(f),
+)
+def test_flight_search_result_refuses_a_contradiction(fields):
+    from domain_models import FlightSearchResult
+
+    with pytest.raises(ValidationError):
+        FlightSearchResult(**fields)
+
+
+def test_flight_search_result_refuses_options_with_a_non_ok_status_and_more_than_five():
+    from domain_models import FlightSearchResult
+
+    with pytest.raises(ValidationError):
+        FlightSearchResult(status="needs_input", problems=("return date",), options=(_option(),))
+    with pytest.raises(ValidationError):
+        FlightSearchResult(status="no_results", note="none", options=(_option(),))
+    with pytest.raises(ValidationError):
+        FlightSearchResult(status="ok", options=(_option(),) * 6)
+
+
+# Worker: "today" is where the worker is.
+def test_a_workers_local_date_follows_their_time_zone():
+    from seed import WORKERS
+
+    sam = WORKERS["W-1001"]  # America/Vancouver
+    instant = dt.datetime(2026, 11, 15, 6, 30, tzinfo=dt.UTC)
+    assert sam.local_date(instant) == dt.date(2026, 11, 14)
+    assert sam.model_copy(update={"time_zone": "Australia/Sydney"}).local_date(instant) == dt.date(2026, 11, 15)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        sam.local_date(dt.datetime(2026, 11, 15, 6, 30))
+
+
+def test_a_worker_needs_a_real_time_zone():
+    from domain_models import Worker
+    from seed import WORKERS
+
+    data = WORKERS["W-1001"].model_dump()
+    with pytest.raises(ValidationError, match="not an IANA time zone name"):
+        Worker.model_validate({**data, "time_zone": "Pacific Time"})
+    with pytest.raises(ValidationError):
+        Worker.model_validate({k: v for k, v in data.items() if k != "time_zone"})
