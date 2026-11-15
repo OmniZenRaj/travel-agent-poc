@@ -37,7 +37,7 @@ from flight_search import (
 )
 from policy import policy_for
 from seed import POLICY_GROUPS, worker_in
-from trip import finalize
+from trip import complete, finalize
 from vendors import FlightVendor, VendorError, get_vendor
 
 
@@ -92,11 +92,18 @@ UNAVAILABLE = (
 
 
 def run_flight_search(
-    ctx: CallerContext, draft: TripDraft, vendor: FlightVendor, now: dt.datetime | None = None
+    ctx: CallerContext,
+    draft: TripDraft,
+    vendor: FlightVendor,
+    now: dt.datetime | None = None,
+    home_airport: str | None = None,
 ) -> FlightSearchRun:
     """Validate what the traveler asked for, search, rule on every offer with their travel policy,
     and return the whole run: the request, the policy that ruled, and the offers shown with the
     verdict on each. Every way this can end has its own status.
+
+    home_airport: when given, an origin the draft lacks defaults to it, by the graph's own rule
+    (trip.complete); the run's `draft` stays what was passed in. The agent tool passes none.
 
     Raises LookupError for an unknown traveler or a tenant with no travel policy: a system fault
     the model cannot fix, so it is not turned into a result.
@@ -120,7 +127,10 @@ def run_flight_search(
             **parts,
         )
 
-    request, problems = finalize(draft, today=today, default_currency=group.currency)
+    # SHORTCUT: the agent tool still requires an origin (it passes no home airport). Real fix:
+    # decide the default with the tool's consumers.
+    completed, _ = complete(draft, home_airport)
+    request, problems = finalize(completed, today=today, default_currency=group.currency)
     if request is None:
         # SHORTCUT: a missing field comes back as its bare name ("origin"). Real fix: finalize
         # returns a sentence for each.

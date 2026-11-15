@@ -18,7 +18,7 @@ from dotenv import load_dotenv
 
 from domain_models import CabinByDuration, CallerContext, FlightRules, PolicyFacts, PriceCapByDuration, SearchResult
 from judge import UnavailableJudge, judge_from_env, read_noul
-from seed import EXAMPLE, POLICY_GROUPS
+from seed import EXAMPLE, POLICY_GROUPS, WORKERS
 from tests.conftest import StubVendor, make_leg, make_offer
 from tests.verifier_cases import CASES, NOW, TODAY
 from travel_tools import run_flight_search
@@ -45,8 +45,10 @@ def judge():
 # ------------------------------------------------------------ intake
 @pytest.mark.parametrize(("name", "conversation", "draft", "expected"), CASES, ids=[c[0] for c in CASES])
 def test_intake_case(judge, name, conversation, draft, expected):
-    """The run is built from the labelled draft (the vendor is a stub: only intake is under test)."""
-    run = run_flight_search(CTX, draft, StubVendor(SearchResult(offers=(make_offer(),))), now=NOW)
+    """The run is built from the labelled draft (the vendor is a stub: only intake is under test),
+    with the traveler's home airport filling a missing origin, as the graph does."""
+    home = WORKERS[CTX.user_id].home_airport
+    run = run_flight_search(CTX, draft, StubVendor(SearchResult(offers=(make_offer(),))), now=NOW, home_airport=home)
     results, judgments = verify_intake(conversation, TODAY, run, judge)
 
     found = {r.check: r for r in results}

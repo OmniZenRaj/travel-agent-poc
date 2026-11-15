@@ -48,7 +48,7 @@ from vendors import FlightVendor, VendorError
 
 # Version of the questions below. Change it whenever a question or its criteria is reworded:
 # recorded answers and any thresholds set from them belong to the wording that produced them.
-CATALOGUE_VERSION = "2026-11-14.2"
+CATALOGUE_VERSION = "2026-11-15.1"
 
 RUN = "run"  # subject of a check about the run as a whole
 REQUEST = "request"  # subject of a check about what the traveler asked for
@@ -283,13 +283,16 @@ def presence_questions() -> dict[str, Question]:
         ),
         "origin_stated": noul(
             "Did the traveler say where they are departing from?",
-            yes="The traveler names the place or airport the trip starts from.",
+            yes=(
+                "The traveler names the place or airport the trip starts from. A place the assistant listed as "
+                "understood or assumed (such as 'your home airport') is not stated by the traveler unless they repeat or confirm it."
+            ),
             no="Only a destination is named, or no place at all.",
             inspect=_INSPECT,
         ),
         "destination_stated": noul(
             "Did the traveler say where they are going?",
-            yes="The traveler names the place or airport they want to travel to.",
+            yes="The traveler names the place or airport they want to travel to. A single place named with no direction counts as the destination.",
             no="No destination is named.",
             inspect=_INSPECT,
         ),
@@ -392,7 +395,9 @@ def expected_intake_checks(run: FlightSearchRun, cities: Mapping[str, str] = AIR
         # Only problems that say something is missing are judged. One that says the input is
         # invalid (a date in the past, a return before the departure) is code's exact rule.
         return [("intake.not_wrongly_missing", _MISSING_FIELDS[p]) for p in run.problems if p in _MISSING_FIELDS]
-    checks = ["intake.departure_day", "intake.return_day", "intake.one_way", "intake.price_limit", "intake.destination"]
+    # intake.origin reads the model's draft, not the request: the request's origin may be the
+    # traveler's home airport, filled by code, and a stated origin the model dropped must still show.
+    checks = ["intake.departure_day", "intake.return_day", "intake.one_way", "intake.price_limit", "intake.origin", "intake.destination"]
     checks += ["intake.cabin", "intake.nonstop", *_UNSUPPORTED, "intake.departure_value"]
     if req.return_date is not None:
         checks.append("intake.return_value")
@@ -426,10 +431,12 @@ def _strongest(*verdicts: Verdict | None) -> Verdict | None:
     return max(verdicts, key=lambda v: 1 if v is None else _STRENGTH[v[0]])
 
 
-def _stated_against_field(judgments: Mapping[str, Judgment], question: str, what: str, in_request: bool) -> Verdict | None:
-    """A thing the traveler may or may not have stated, against whether the request holds it."""
-    invented: Verdict = ("failed", f"the request has {what}, but the traveler did not state one (invented)")
-    missed: Verdict = ("failed", f"the traveler stated {what}, but the request has none (missed)")
+def _stated_against_field(
+    judgments: Mapping[str, Judgment], question: str, what: str, in_request: bool, holder: str = "the request"
+) -> Verdict | None:
+    """A thing the traveler may or may not have stated, against whether the request (or `holder`) holds it."""
+    invented: Verdict = ("failed", f"{holder} has {what}, but the traveler did not state one (invented)")
+    missed: Verdict = ("failed", f"the traveler stated {what}, but {holder} has none (missed)")
     return _yes_no(
         judgments,
         question,
@@ -482,6 +489,9 @@ def compare_intake(
     # model made one up.
     put("intake.departure_day", _stated_against_field(judgments, "departure_day_stated", "a departure date", True))
     put("intake.destination", _stated_against_field(judgments, "destination_stated", "a destination", True))
+    # Against what the model wrote (blank is none, as trip.complete reads it), not the request.
+    drafted_origin = bool((run.draft.origin or "").strip())
+    put("intake.origin", _stated_against_field(judgments, "origin_stated", "an origin", drafted_origin, holder="the model's draft"))
     put("intake.return_day", _stated_against_field(judgments, "return_day_stated", "a return date", req.return_date is not None))
     put("intake.price_limit", _stated_against_field(judgments, "price_limit_stated", "a price limit", req.max_price is not None))
     is_one_way = req.return_date is None

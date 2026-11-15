@@ -312,7 +312,7 @@ def test_verify_covers_a_run_that_ended_in_a_clarification(shadow):
     trip_workflow, _ = shadow
     state = TripState.model_validate(
         {"opened_by": CTX, 
-            "messages": [HumanMessage("I need to get to Toronto."), AIMessage("Before I search, I need: origin; date.")],
+            "messages": [HumanMessage("I need to get to Toronto."), AIMessage("I have: to Toronto (YYZ). Where are you flying from? What day do you leave? What day do you come back, or is it one-way?")],
             "draft": TripDraft(destination="YYZ"),
             "problems": ["origin", "date", "return date (or confirm it is one-way)"],
         }
@@ -460,7 +460,8 @@ def test_a_model_that_returns_no_draft_asks_the_traveler_to_restate_and_does_not
     assert update["draft"] == TripDraft()
     assert update["audit"][0].event_type == "clarification_requested"
 
-    said = trip_workflow.clarify(TripState.model_validate({"opened_by": CTX, "messages": [], "problems": update["problems"]}))["messages"][0].content
+    said = trip_workflow.clarify(TripState.model_validate({"opened_by": CTX, "messages": [], "problems": update["problems"]}), _runtime())["messages"][0].content
+    assert said == f"Before I search, I need: {trip_workflow.UNREAD}."
     assert said.startswith("Before I search, I need: your request again in one message")
     assert "origin" not in said  # it does not claim the traveler left anything out
 

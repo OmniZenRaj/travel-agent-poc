@@ -410,6 +410,65 @@ def test_direction_is_only_checked_for_airports_with_a_city_on_file():
     assert ("intake.direction", REQUEST) not in compare_intake(run, judged())
 
 
+# ----- where the trip starts: the model's draft, not the request (the origin may be the home airport)
+def from_home(**kw):
+    """A run whose origin the graph's rule filled from the traveler's home airport."""
+    vendor = StubVendor(SearchResult(offers=(make_offer(),)))
+    return run_flight_search(CTX, one_way(**{"origin": None, **kw}), vendor, now=NOW, home_airport=SAM.home_airport)
+
+
+def test_the_origin_is_checked_on_every_run_with_a_request():
+    run, _ = run_of()
+    assert ("intake.origin", REQUEST) in expected_intake_checks(run)
+    assert intake(run)["intake.origin"] == ("passed", None)
+
+
+def test_an_origin_the_model_wrote_but_the_traveler_did_not_state_is_invented():
+    run, _ = run_of()
+    outcome, detail = intake(run, origin_stated=0.03)["intake.origin"]
+    assert outcome == "failed" and "invented" in detail and "draft" in detail
+
+
+def test_an_origin_the_traveler_stated_but_the_model_dropped_is_missed_even_when_home_filled_it():
+    run = from_home()
+    assert run.request.origin == "YVR" and run.draft.origin is None
+    outcome, detail = intake(run, origin_stated=0.97)["intake.origin"]
+    assert outcome == "failed" and "missed" in detail
+    assert intake(run, origin_stated=0.03)["intake.origin"] == ("passed", None)  # rightly filled from home
+
+
+def test_a_blank_origin_in_the_draft_counts_as_none():
+    run = from_home(origin="  ")
+    assert run.request.origin == "YVR"
+    assert intake(run, origin_stated=0.03)["intake.origin"] == ("passed", None)
+    assert intake(run, origin_stated=0.97)["intake.origin"][0] == "failed"
+
+
+def test_the_echoed_home_airport_then_a_bare_answer_passes_the_origin_check():
+    """The labelled case (run live against the judge): the assistant listed the home airport, the
+    traveler answered only the dates. The run's request has the home airport, the draft none."""
+    from tests.verifier_cases import CASES, NOW as CASE_NOW
+
+    (_, conversation, draft, expected), = [c for c in CASES if c[0] == "the home airport echoed, then a bare answer"]
+    run = run_flight_search(CTX, draft, StubVendor(SearchResult(offers=(make_offer(),))), now=CASE_NOW, home_airport=SAM.home_airport)
+    assert conversation[1].speaker == "assistant" and "your home airport" in conversation[1].text
+    assert (run.request.origin, run.draft.origin, expected) == ("YVR", None, {})
+    assert ("intake.origin", REQUEST) in expected_intake_checks(run)
+    assert intake(run, origin_stated=0.03)["intake.origin"] == ("passed", None)
+
+
+def test_with_no_request_a_reported_missing_origin_is_still_judged_the_old_way():
+    run, _ = run_of(draft=TripDraft(destination="YYZ"))
+    assert ("intake.not_wrongly_missing", "origin") in expected_intake_checks(run)
+    assert ("intake.origin", REQUEST) not in expected_intake_checks(run)
+
+
+def test_the_judge_reads_an_echo_and_a_lone_place_as_the_extractor_does():
+    criteria = {name: q.criteria["true"]["what"] for name, q in presence_questions().items() if name in ("origin_stated", "destination_stated")}
+    assert "is not stated by the traveler unless they repeat or confirm it" in criteria["origin_stated"]
+    assert "A single place named with no direction counts as the destination." in criteria["destination_stated"]
+
+
 # ----- no request: only "reported missing" is judged
 def test_with_no_request_only_what_was_reported_missing_is_judged():
     run, _ = run_of(draft=TripDraft(destination="YYZ"))
@@ -567,7 +626,7 @@ def test_a_sound_run_gives_a_clean_report_that_carries_its_evidence():
     run, vendor = run_of(make_offer(offer_id="a"), make_offer(offer_id="b", price="900.00"))
     report = report_of(run, vendor)
     assert report.clean
-    assert len(report.expected) == 2 + 2 * 7 + 13 + 4  # run, two offers, the request, one within-policy offer
+    assert len(report.expected) == 2 + 2 * 7 + 14 + 4  # run, two offers, the request (with intake.origin), one within-policy offer
     assert (report.tenant_id, report.trip_id, report.today, report.judge_model) == (EXAMPLE, "trip_test", TODAY, JEV_MODEL)
     assert (report.run, report.conversation, report.bands) == (run, ONE_WAY, BANDS)
     assert {j.subject for j in report.judgments} == {REQUEST, "a"}
@@ -1071,7 +1130,7 @@ def test_a_judge_that_has_failed_is_not_asked_again_in_the_same_run():
     report = report_of(run, vendor, client)
     assert len(client.states) == 1  # not once per question set and per offer, each waiting out a timeout
     judged_results = [r for r in report.results if r.check.startswith(("intake.", "policy."))]
-    assert len(judged_results) == 13 + 3 * 4 and {r.outcome for r in judged_results} == {"not_run"}
+    assert len(judged_results) == 14 + 3 * 4 and {r.outcome for r in judged_results} == {"not_run"}
 
 
 def test_a_date_no_calendar_holds_is_refused_not_a_crash():

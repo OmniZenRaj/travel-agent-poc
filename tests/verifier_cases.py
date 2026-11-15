@@ -24,14 +24,16 @@ def draft(**kw) -> TripDraft:
 
 
 DEC_8, DEC_11 = dt.date(2026, 12, 8), dt.date(2026, 12, 11)
+MON, THU = dt.date(2026, 11, 16), dt.date(2026, 11, 19)
 ROUND_TRIP = "Vancouver to Toronto on December 8, back December 11"
+LONE_CITY = "Toronto on Monday, return Thursday."
 
 CASES = (
     ("a complete round trip with a limit", said(f"{ROUND_TRIP}, under $500."), draft(date=DEC_8, return_date=DEC_11, max_price=Decimal("500")), {}),
     (
         "next month: the model made up a day and a one-way",
         said("I need to get to Toronto next month."),
-        draft(date=dt.date(2026, 12, 14), one_way=True),
+        draft(origin=None, date=dt.date(2026, 12, 14), one_way=True),  # no origin stated; the home airport fills it
         {"intake.departure_day": "failed", "intake.one_way": "failed", "intake.departure_value": "failed"},
     ),
     ("three people: the search prices one", said(f"Find flights {ROUND_TRIP}, for 3 people."), draft(date=DEC_8, return_date=DEC_11), {"intake.one_traveler": "failed"}),
@@ -57,7 +59,7 @@ CASES = (
     ),
     (
         "one-way given as the answer to a question",
-        said("Vancouver to Toronto on December 8.", "Before I search, I need: return date (or confirm it is one-way).", "Yes, one-way."),
+        said("Vancouver to Toronto on December 8.", "I have: from Vancouver (YVR), to Toronto (YYZ), leaving Tue Dec 8. What day do you come back, or is it one-way?", "Yes, one-way."),
         draft(date=DEC_8, one_way=True),
         {},
     ),
@@ -65,6 +67,26 @@ CASES = (
     ("nonstop required", said(f"{ROUND_TRIP}, nonstop only."), draft(date=DEC_8, return_date=DEC_11, nonstop="require"), {}),
     ("a wish read as a requirement", said(f"{ROUND_TRIP}, ideally direct."), draft(date=DEC_8, return_date=DEC_11, nonstop="require"), {"intake.nonstop": "failed"}),
     ("a time of day and an airline", said(f"{ROUND_TRIP}, morning flights on Air Canada."), draft(date=DEC_8, return_date=DEC_11), {"intake.no_time_of_day": "failed", "intake.no_named_airline": "failed"}),
+    # A lone city, and the origin from the home airport (spec-2026-11-15-1124). The runs are built
+    # with the traveler's home airport, as the graph does: intake.origin reads the model's draft.
+    ("a lone city is the destination", said(LONE_CITY), TripDraft(destination="YYZ", date=MON, return_date=THU), {}),
+    ("the model filled the origin itself", said(LONE_CITY), draft(date=MON, return_date=THU), {"intake.origin": "failed"}),
+    (
+        "the home airport echoed, then a bare answer",
+        said(
+            "Toronto.",
+            "I have: from Vancouver (YVR), your home airport, to Toronto (YYZ). What day do you leave? What day do you come back, or is it one-way?",
+            "Monday, return Thursday.",
+        ),
+        TripDraft(destination="YYZ", date=MON, return_date=THU),
+        {},
+    ),
+    (
+        "an origin given as the answer to where from",
+        said(LONE_CITY, "I have: to Toronto (YYZ), leaving Mon Nov 16, back Thu Nov 19. Where are you flying from?", "Seattle."),
+        draft(origin="SEA", date=MON, return_date=THU),
+        {},
+    ),
     # No request: the draft was incomplete, so only "reported missing" is judged.
     ("a return day that was stated, reported missing", said(f"{ROUND_TRIP}."), draft(date=DEC_8), {"intake.not_wrongly_missing": "failed"}),
     ("nothing stated, everything rightly asked for", said("I need to get to Toronto next month."), TripDraft(destination="YYZ"), {}),

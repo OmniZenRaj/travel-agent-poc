@@ -35,10 +35,12 @@ TRAVELER = "W-1001"
 def verify_conversation(conversation: tuple[ConversationTurn, ...], judge) -> VerificationReport:
     ctx = CallerContext(tenant_id=EXAMPLE, user_id=TRAVELER, trip_id=f"trip_{uuid.uuid4().hex[:8]}")
     now = dt.datetime.now(dt.UTC)
-    today = worker_in(ctx.tenant_id, ctx.user_id).local_date(now)
+    worker = worker_in(ctx.tenant_id, ctx.user_id)
+    today = worker.local_date(now)
     messages = [HumanMessage(t.text) if t.speaker == "traveler" else AIMessage(t.text) for t in conversation]
     draft = extractor.invoke([SystemMessage(INTAKE_SYSTEM_PROMPT.format(today=today)), *messages])
-    run = run_flight_search(ctx, draft, get_vendor(), now)
+    # The graph's rule: an origin the model left out is the traveler's home airport.
+    run = run_flight_search(ctx, draft, get_vendor(), now, home_airport=worker.home_airport)
     return verify_run(ctx, run, conversation, get_vendor(), judge)
 
 

@@ -150,7 +150,8 @@ def test_the_run_context_is_the_tokens_whatever_the_client_sends(sam):
     assert response.status_code == 200, response.text
     values = state_of(sam, thread_id)["values"]
     assert values["opened_by"] == {"tenant_id": EXAMPLE, "user_id": "W-1001", "trip_id": f"trip_{thread_id}"}
-    assert values["messages"][-1]["content"].startswith("Before I search, I need")
+    # "hello" states nothing: Sam's home airport fills the origin, and the rest is asked for.
+    assert values["messages"][-1]["content"] == "Where are you going? What day do you leave? What day do you come back, or is it one-way?"
 
 
 def test_only_the_owner_can_send_a_message(sam, priya):

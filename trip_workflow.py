@@ -71,7 +71,7 @@ from llm import get_model
 from policy import policy_for, policy_that_ruled
 from records import MemoryTripRecords, RecordConflict, RecordsUnavailable, TripRecords, records_from_env
 from seed import POLICY_GROUPS, WORKERS, worker_in
-from trip import INTAKE_SYSTEM_PROMPT, finalize
+from trip import INTAKE_SYSTEM_PROMPT, UNREAD, clarification, complete, finalize, place
 from vendors import VendorError, get_vendor
 from verifier import verify_run
 
@@ -108,6 +108,10 @@ class TripState(BaseModel):
     # by the ones that end it, so admit can put a pause back without guessing from other fields.
     waiting_at: Literal["select_offer", "decide_approval"] | None = None
     draft: TripDraft | None = None  # what the model wrote, before code checked it; kept for the verifier
+    # True when this run's origin is the traveler's home airport, filled by code (trip.complete)
+    # because the model wrote none. Set by intake on every run, so it never outlives the run that
+    # set it; clarify and planner read it and nothing recomputes it.
+    origin_from_profile: bool = False
     request: TripRequest | None = None
     problems: list[str] = Field(default_factory=list)  # missing fields / validation errors from intake
     offers: list[FlightOffer] = Field(default_factory=list)
@@ -280,11 +284,6 @@ def _now() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
 
 
-# What the traveler is asked for when the model returned no draft at all. It reads after
-# "Before I search, I need:" (see clarify).
-UNREAD = "your request again in one message (where from, where to, and the dates), because I could not read the last one"
-
-
 def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     """LLM: traveler text -> TripDraft. Code: draft -> validated TripRequest, or a list of problems."""
     # runtime.context: read-only facts about this run; a node asks for it by adding the parameter.
@@ -315,20 +314,27 @@ def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
         draft = draft or TripDraft()
     # A cap stated without a currency is read in the traveler's policy currency.
     policy_currency = policy_for(worker, today, POLICY_GROUPS).currency
+    from_profile = False  # written on every path: a value from an earlier run must not survive
     if unread:
         # Say what happened. Asking for "origin; destination; date" would be untrue: the traveler
         # may have given all of them.
         request, problems = None, [UNREAD]
-    else:
+    elif first_human is None:
         request, problems = finalize(draft, today=today, default_currency=policy_currency)
+    else:
+        # The origin defaults to the home airport in code; `draft` stays what the model wrote.
+        completed, from_profile = complete(draft, worker.home_airport)
+        request, problems = finalize(completed, today=today, default_currency=policy_currency)
     # A new request invalidates everything derived from the previous one. (An approval that was
     # still open has already been closed, in admit.)
     if request:
-        event = _record(ctx, "request_captured", request=request.model_dump_json())
+        source = {"origin_source": "home_airport"} if from_profile else {}
+        event = _record(ctx, "request_captured", request=request.model_dump_json(), **source)
     else:
         event = _record(ctx, "clarification_requested", problems="; ".join(problems))
     return {
         "draft": draft,
+        "origin_from_profile": from_profile,
         "request": request,
         "problems": problems,
         "offers": [],
@@ -339,9 +345,16 @@ def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     }
 
 
-def clarify(state: TripState) -> dict:
-    """Deterministic: ask for what is missing. The run ends here; the traveler's reply starts the next one."""
-    return _reply("Before I search, I need: " + "; ".join(state.problems) + ".")
+def clarify(state: TripState, runtime: Runtime[CallerContext]) -> dict:
+    """Deterministic: say what was understood, then ask for what is missing. The run ends here; the
+    traveler's reply starts the next one."""
+    ctx = _traveler(state, runtime)
+    worker = worker_in(ctx.tenant_id, ctx.user_id)
+    draft = state.draft or TripDraft()
+    if state.origin_from_profile:  # the draft finalize read: the model's, with the home airport intake filled in
+        draft = draft.model_copy(update={"origin": worker.home_airport})
+    currency = policy_for(worker, worker.local_date(_now()), POLICY_GROUPS).currency  # as intake read a cap with none
+    return _reply(clarification(draft, state.origin_from_profile, state.problems, default_currency=currency))
 
 
 def planner(state: TripState, runtime: Runtime[CallerContext]) -> dict:
@@ -349,11 +362,14 @@ def planner(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     flight_search.search_offers, shared with the agent tool."""
     ctx = _traveler(state, runtime)
     req = state.request
+    # The traveler named no origin and intake used their home airport: say so, once, so a wrong
+    # guess is caught before they pick a flight.
+    told = _reply(f"Searching from your home airport, {place(req.origin)}. If you're leaving from somewhere else, say so.") if state.origin_from_profile else {}
     try:
         result = search_offers(req, get_vendor())
     except VendorError:
         event = _record(ctx, "offers_searched", vendor="duffel", outcome="vendor unavailable")
-        return {"offers": [], "search_note": None, "search_status": "unavailable", "audit": event}
+        return {**told, "offers": [], "search_note": None, "search_status": "unavailable", "audit": event}
 
     # The whole ranked pool goes to the policy check; the cut to show happens after it,
     # so blocked offers cannot crowd out a bookable one further down the list.
@@ -367,6 +383,7 @@ def planner(state: TripState, runtime: Runtime[CallerContext]) -> dict:
         skipped_malformed=result.skipped_malformed or None,
     )
     return {
+        **told,
         "offers": list(result.offers),
         "search_note": skipped_note(result, req),
         "search_status": None if result.offers else empty_pool_status(result),
