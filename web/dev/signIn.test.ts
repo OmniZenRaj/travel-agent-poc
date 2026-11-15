@@ -31,6 +31,12 @@ describe('refusal', () => {
     expect(refusal(req, server)).not.toBeNull();
   });
 
+  it('refuses a POST with no Origin', () => {
+    expect(
+      refusal({method: 'POST', headers: {'content-type': 'application/json'}}, server),
+    ).not.toBeNull();
+  });
+
   it('refuses a POST that is not application/json', () => {
     const req = {...post, headers: {...post.headers, 'content-type': 'text/plain'}};
     expect(refusal(req, server)).not.toBeNull();

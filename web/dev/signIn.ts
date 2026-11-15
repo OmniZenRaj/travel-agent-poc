@@ -22,6 +22,8 @@ export function refusal(
     return 'Dev sign-in is only available when the dev server is bound to loopback.';
   }
   const origin = req.headers['origin'];
+  // Browsers send Origin on every POST; only a GET may omit it.
+  if (origin === undefined && req.method === 'POST') return 'Origin header required.';
   if (origin !== undefined && origin !== server.origin && origin !== sibling(server.origin)) {
     return 'Origin not allowed.';
   }
