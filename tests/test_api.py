@@ -79,7 +79,8 @@ def test_a_trip_that_is_not_yours_looks_exactly_like_one_that_does_not_exist(cli
         missing = client.get("/trips/trip_that_does_not_exist", headers=as_(outsider))
         assert (theirs.status_code, theirs.json()) == (missing.status_code, missing.json()) == (404, {"detail": "No such trip"})
         assert client.post(f"/trips/{trip_id}/messages", json={"text": "hi"}, headers=as_(outsider)).status_code == 404
-        assert client.get("/trips", headers=as_(outsider)).json() == {"trips": [], "waiting_for_my_approval": []}
+        listed = client.get("/trips", headers=as_(outsider)).json()
+        assert (listed["trips"], listed["waiting_for_my_approval"]) == ([], []) and "W-1001" not in listed["names"]
 
 
 def test_a_participant_who_is_not_the_owner_cannot_send_a_message(client):
@@ -149,12 +150,17 @@ def test_the_store_being_down_is_503_and_names_nothing(client, stage, monkeypatc
     assert response.status_code == 503 and "OperationalError" not in response.text
 
 
-def test_there_is_no_way_in_but_the_five_endpoints(client):
+def test_there_is_no_way_in_but_the_listed_endpoints(client):
     paths = {(route.path, method) for route in client.app.routes for method in getattr(route, "methods", ())} - {("/openapi.json", "GET"), ("/openapi.json", "HEAD"), ("/docs", "GET"), ("/docs", "HEAD"), ("/docs/oauth2-redirect", "GET"), ("/docs/oauth2-redirect", "HEAD"), ("/redoc", "GET"), ("/redoc", "HEAD")}
-    assert paths == {("/trips", "POST"), ("/trips", "GET"), ("/trips/{trip_id}", "GET"), ("/trips/{trip_id}/messages", "POST"), ("/trips/{trip_id}/answers", "POST"), ("/healthz", "GET")}
+    assert paths == {("/trips", "POST"), ("/trips", "GET"), ("/trips/{trip_id}", "GET"), ("/trips/{trip_id}/messages", "POST"), ("/trips/{trip_id}/answers", "POST"), ("/healthz", "GET"), ("/me", "GET")}
     trip_id = client.post("/trips", headers=as_(SAM)).json()["trip_id"]
     for method, path in (("DELETE", f"/trips/{trip_id}"), ("PATCH", f"/trips/{trip_id}"), ("PUT", f"/trips/{trip_id}"), ("POST", f"/trips/{trip_id}/state"), ("GET", f"/trips/{trip_id}/history")):
         assert client.request(method, path, headers=as_(SAM)).status_code in (404, 405)
+
+
+def test_me_is_the_signed_in_worker(client):
+    assert client.get("/me", headers=as_(SAM)).json() == {"worker_id": "W-1001", "name": "Sam Okafor"}
+    assert client.get("/me").status_code == 401
 
 
 def test_health_needs_no_token_and_only_the_ui_origin_is_allowed(client):

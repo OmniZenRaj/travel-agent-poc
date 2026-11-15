@@ -3,6 +3,7 @@
     uv run uvicorn api:app --port 8080        # needs DATABASE_URL and AUTH_TOKEN_SECRET (.env)
 
     POST /trips                     open a trip                          any signed-in worker
+    GET  /me                        the signed-in worker, by name
     GET  /trips                     my trips, and approvals waiting for me
     GET  /trips/{id}                one trip                             a participant
     POST /trips/{id}/messages       {"text": "..."}                      its owner
@@ -30,7 +31,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from domain_models import ApprovalRecord, CallerIdentity, TripRecord, TripView
+from domain_models import CallerIdentity, TripList, TripView, Viewer
 from records import RecordConflict, RecordsUnavailable, TripRecords
 from server_auth import MIN_SECRET_BYTES, SECRET_VARIABLE, TokenRefused, caller_from_token
 from trip_service import MAX_MESSAGE_CHARACTERS, Busy, Forbidden, InvalidRequest, NotFound, NotWaiting, TripService
@@ -59,11 +60,6 @@ class AnswerBody(BaseModel):
 
     pause_id: str = Field(min_length=1, max_length=200)
     answer: dict[str, Any] = Field(max_length=10)
-
-
-class TripList(BaseModel):
-    trips: tuple[TripRecord, ...]
-    waiting_for_my_approval: tuple[ApprovalRecord, ...]
 
 
 def service_from_env() -> tuple[TripService, TripRecords]:
@@ -140,9 +136,12 @@ def create_app(service: TripService | None = None, records: TripRecords | None =
         return service.open_trip(who)
 
     @app.get("/trips")
-    def my_trips(who: Caller, service: Service, request: Request) -> TripList:
-        waiting = request.app.state.records.pending_approvals(who.tenant_id, who.worker_id)
-        return TripList(trips=service.trips(who), waiting_for_my_approval=waiting)
+    def my_trips(who: Caller, service: Service) -> TripList:
+        return service.trip_list(who)
+
+    @app.get("/me")
+    def me(who: Caller, service: Service) -> Viewer:
+        return service.me(who)
 
     @app.get("/trips/{trip_id}")
     def one_trip(trip_id: str, who: Caller, service: Service) -> TripView:

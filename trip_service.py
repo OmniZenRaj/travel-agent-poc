@@ -21,16 +21,16 @@ Callers pass a CallerIdentity that api.py made from a verified token.
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 
 from approval import participants_for
-from domain_models import CallerContext, CallerIdentity, ConversationTurn, FlightOption, TripRecord, TripView
+from domain_models import CallerContext, CallerIdentity, ApprovalRecord, ConversationTurn, FlightOption, TripList, TripRecord, TripView, Viewer
 from records import RecordConflict, TripRecords
-from seed import worker_in
+from seed import WORKERS, worker_in
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,20 @@ class InvalidRequest(ValueError):
     for the caller: it never repeats what was sent."""
 
 
+def display_names(tenant_id: str, ids: Iterable[str]) -> dict[str, str]:
+    """A display name for each worker id, from that tenant's workers only. An id with no name
+    here (another tenant's, or unknown) maps to itself, so nothing about it is revealed.
+    SHORTCUT: reads the seed table. Real fix: a Workday worker directory adapter behind a Protocol."""
+    return {i: WORKERS[i].name if i in WORKERS and WORKERS[i].tenant_id == tenant_id else i for i in ids}
+
+
+def _approval_ids(approval: ApprovalRecord) -> set[str]:
+    ids = {*approval.request.approver_ids, approval.request.traveler_id}
+    if approval.decision:
+        ids.add(approval.decision.approver_id)
+    return ids
+
+
 class TripService:
     def __init__(self, graph: Any, records: TripRecords, now: Callable[[], dt.datetime] | None = None):
         """`graph` is the compiled workflow with a checkpointer (trip_workflow.build_graph)."""
@@ -84,6 +98,19 @@ class TripService:
     def trips(self, caller: CallerIdentity) -> tuple[TripRecord, ...]:
         """The trips the caller takes part in: their own, and those they could be asked to approve."""
         return self._records.trips_for(caller.tenant_id, caller.worker_id)
+
+    def me(self, caller: CallerIdentity) -> Viewer:
+        return Viewer(worker_id=caller.worker_id, name=display_names(caller.tenant_id, [caller.worker_id])[caller.worker_id])
+
+    def trip_list(self, caller: CallerIdentity) -> TripList:
+        trips = self.trips(caller)
+        waiting = self._records.pending_approvals(caller.tenant_id, caller.worker_id)
+        ids = {caller.worker_id}
+        for t in trips:
+            ids |= {t.owner_id, *t.participants}
+        for a in waiting:
+            ids |= _approval_ids(a)
+        return TripList(trips=trips, waiting_for_my_approval=waiting, names=display_names(caller.tenant_id, sorted(ids)))
 
     def view(self, caller: CallerIdentity, trip_id: str) -> TripView:
         return self._view(self._trip(caller, trip_id))
@@ -188,15 +215,19 @@ class TripService:
         if unfinished:
             with self._records.run_lock(trip.tenant_id, trip.trip_id) as free:
                 busy = not free
+        approval = approvals[-1] if approvals else None  # from the store of record, not the thread
+        ids = {trip.owner_id, *trip.participants} | (_approval_ids(approval) if approval else set())
         return TripView(
             trip_id=trip.trip_id,
             owner_id=trip.owner_id,
             participants=trip.participants,
+            created_at=trip.created_at,
+            names=display_names(trip.tenant_id, sorted(ids)),
             messages=turns,
             options=tuple(FlightOption.from_offer(o, v) for o, v in zip(values.get("offers", []), values.get("verdicts", []))),
             waiting_for=_WAITING_FOR.get(kind),
             pause_id=pause.id if pause is not None else None,
-            approval=approvals[-1] if approvals else None,  # from the store of record, not the thread
+            approval=approval,
             busy=busy,
             failed=unfinished and not busy,
         )

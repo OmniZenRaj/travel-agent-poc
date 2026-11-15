@@ -1992,6 +1992,8 @@ class TripView(Fact):
     trip_id: str
     owner_id: str
     participants: tuple[str, ...]
+    created_at: AwareDatetime  # when the trip was opened (from its record)
+    names: dict[str, str] = Field(default_factory=dict)  # display name for every worker id this view carries
     messages: tuple[ConversationTurn, ...] = ()
     options: tuple[FlightOption, ...] = ()  # the offers on show, each with the policy's ruling
     # What the trip is waiting for, and the id of that pause: an answer must name the pause it
@@ -2001,6 +2003,21 @@ class TripView(Fact):
     approval: ApprovalRecord | None = None  # the trip's latest approval, if it has had one
     busy: bool = False  # a run is in progress on this trip right now; look again in a moment
     failed: bool = False  # the last run stopped part-way; the traveler's next message starts afresh
+
+
+class Viewer(Fact):
+    """The signed-in worker, as a client shows them (GET /me)."""
+
+    worker_id: str
+    name: str
+
+
+class TripList(Fact):
+    """The caller's trips, and the approvals waiting for them (GET /trips)."""
+
+    trips: tuple[TripRecord, ...]
+    waiting_for_my_approval: tuple[ApprovalRecord, ...]
+    names: dict[str, str] = Field(default_factory=dict)  # display name for every worker id carried
 
 
 # --- what a paused run shows a client, and what the client sends back ---

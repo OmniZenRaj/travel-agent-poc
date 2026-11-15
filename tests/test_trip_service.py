@@ -18,7 +18,7 @@ from records import MemoryTripRecords, RecordConflict, RecordsUnavailable
 from seed import EXAMPLE, GLOBEX
 from tests.conftest import NOW, StubVendor, make_offer
 from tests.db_fixtures import ClockedPostgresTripRecords, app_pool, database, lock_pool  # noqa: F401  (fixtures)
-from trip_service import Busy, Forbidden, InvalidRequest, NotFound, NotWaiting, TripService
+from trip_service import Busy, Forbidden, InvalidRequest, NotFound, NotWaiting, TripService, display_names
 
 SAM = CallerIdentity(tenant_id=EXAMPLE, worker_id="W-1001")  # the traveler; reports to Priya
 PRIYA = CallerIdentity(tenant_id=EXAMPLE, worker_id="W-1000")  # his manager
@@ -421,3 +421,35 @@ def test_an_event_changed_under_a_trip_stops_it_even_when_the_counts_agree(stage
     with pytest.raises(RecordConflict):
         stage.service.answer(SAM, trip.trip_id, view.pause_id, {"offer_id": "in"})
     assert stage.service.view(SAM, trip.trip_id).waiting_for == "pick"  # and nothing more ran
+
+
+# ------------------------------------------------------------ names for worker ids
+def test_a_view_names_everyone_it_mentions(stage):
+    view = stage.to_approval()
+    assert view.names["W-1001"] == "Sam Okafor" and view.names["W-1000"] == "Priya Nair"
+    mentioned = {view.owner_id, *view.participants, *view.approval.request.approver_ids}
+    assert mentioned <= set(view.names)
+    done = stage.service.answer(PRIYA, view.trip_id, view.pause_id, stage.yes(view))
+    assert {done.approval.decision.approver_id} <= set(done.names)
+
+
+def test_names_never_cross_tenants():
+    assert display_names(EXAMPLE, ["G-7001"]) == {"G-7001": "G-7001"}  # Globex's worker, asked for from Example
+    assert display_names(GLOBEX, ["W-1001"]) == {"W-1001": "W-1001"}
+
+
+def test_the_trip_list_names_owners_and_approvers(stage):
+    view = stage.to_approval()
+    listed = stage.service.trip_list(PRIYA)
+    assert [t.trip_id for t in listed.trips] == [view.trip_id]
+    assert [a.request.snapshot_id for a in listed.waiting_for_my_approval] == [view.approval.request.snapshot_id]
+    assert listed.names["W-1001"] == "Sam Okafor" and listed.names["W-1000"] == "Priya Nair"
+
+
+def test_a_view_carries_when_the_trip_was_opened(stage):
+    view = stage.to_approval()
+    assert view.created_at == stage.records.trips_for(EXAMPLE, "W-1001")[0].created_at
+
+
+def test_me_is_the_caller_by_name(stage):
+    assert stage.service.me(SAM).model_dump() == {"worker_id": "W-1001", "name": "Sam Okafor"}
