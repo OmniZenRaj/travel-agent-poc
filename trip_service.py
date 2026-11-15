@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_CHARACTERS = 4000
 _WAITING_FOR = {"select_offer": "pick", "approve_trip": "approval"}
+_REFUSALS = ("offer_selection_refused", "approval_decision_refused")  # the graph's way of saying "that answer does not count"
 
 
 class NotFound(Exception):
@@ -102,7 +103,8 @@ class TripService:
     def answer(self, caller: CallerIdentity, trip_id: str, pause_id: str, answer: Any) -> TripView:
         """An answer to the pause the trip is waiting at: the traveler's pick, or an approver's
         yes or no. Any participant may send one; whether it counts is the graph's and the
-        store's to decide (only the traveler picks, only an approver approves)."""
+        store's to decide (only the traveler picks, only an approver approves). An answer the graph
+        refuses raises InvalidRequest with the graph's reason; the trip waits again at a new pause."""
         trip = self._trip(caller, trip_id)
         if answer is None:
             raise InvalidRequest("an answer is required")
@@ -135,6 +137,7 @@ class TripService:
                 if pauses[0].id != answering:
                     raise NotWaiting("the trip is no longer waiting at that pause")
             context = CallerContext(tenant_id=caller.tenant_id, user_id=caller.worker_id, trip_id=trip.trip_id)
+            before = len(self._graph.get_state(config).values.get("audit", []))
             try:
                 # durability="sync": every step is saved before the next begins, so what a later
                 # step puts in the store of record is never ahead of the thread it came from.
@@ -147,6 +150,13 @@ class TripService:
                     self._relay(trip)
                 except Exception:  # noqa: BLE001
                     logger.exception("the audit trail of trip %s could not be relayed; the next request will try again", trip.trip_id)
+            if answering is not None:
+                # Raised after the relay, so the refusal is on record. The graph never raises after
+                # interrupt(); it records a refusal and waits again, so the events are where to look.
+                added = self._graph.get_state(config).values.get("audit", [])[before:]
+                for event in added:
+                    if event.event_type in _REFUSALS:
+                        raise InvalidRequest(dict(event.detail).get("reason", "that answer was refused"))
             return self._view(trip)
 
     def _relay(self, trip: TripRecord) -> None:

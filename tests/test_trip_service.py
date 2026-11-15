@@ -18,7 +18,7 @@ from records import MemoryTripRecords, RecordConflict, RecordsUnavailable
 from seed import EXAMPLE, GLOBEX
 from tests.conftest import NOW, StubVendor, make_offer
 from tests.db_fixtures import ClockedPostgresTripRecords, app_pool, database, lock_pool  # noqa: F401  (fixtures)
-from trip_service import Busy, Forbidden, NotFound, NotWaiting, TripService
+from trip_service import Busy, Forbidden, InvalidRequest, NotFound, NotWaiting, TripService
 
 SAM = CallerIdentity(tenant_id=EXAMPLE, worker_id="W-1001")  # the traveler; reports to Priya
 PRIYA = CallerIdentity(tenant_id=EXAMPLE, worker_id="W-1000")  # his manager
@@ -167,17 +167,51 @@ def test_only_the_owner_sends_a_message(stage):
 
 
 def test_the_graph_still_decides_whether_an_answer_counts(stage):
-    """The service lets any participant answer; the traveler's own approval gets as far as the
-    store and is refused there."""
+    """The service lets any participant answer; the graph refuses what does not count, and the
+    caller is told so (InvalidRequest), while the trip keeps waiting."""
     view = stage.to_approval()
-    after = stage.service.answer(SAM, view.trip_id, view.pause_id, stage.yes(view))
+    with pytest.raises(InvalidRequest):
+        stage.service.answer(SAM, view.trip_id, view.pause_id, stage.yes(view))  # the traveler's own approval
+    after = stage.service.view(SAM, view.trip_id)
     assert after.approval.request.status == "pending" and after.waiting_for == "approval"
     assert after.pause_id != view.pause_id  # a new pause: the old id answers nothing now
 
     trip = stage.service.open_trip(SAM)
     pick = stage.service.send_message(SAM, trip.trip_id, ASK)
-    refused = stage.service.answer(PRIYA, trip.trip_id, pick.pause_id, {"offer_id": "in"})  # only the traveler picks
+    with pytest.raises(InvalidRequest):
+        stage.service.answer(PRIYA, trip.trip_id, pick.pause_id, {"offer_id": "in"})  # only the traveler picks
+    refused = stage.service.view(SAM, trip.trip_id)
     assert refused.waiting_for == "pick" and refused.approval is None
+
+
+def test_a_pick_from_someone_other_than_the_traveler_is_refused_with_its_reason(stage):
+    trip = stage.service.open_trip(SAM)
+    pick = stage.service.send_message(SAM, trip.trip_id, ASK)
+    with pytest.raises(InvalidRequest, match="only the traveler can pick an offer"):
+        stage.service.answer(PRIYA, trip.trip_id, pick.pause_id, {"offer_id": "in"})
+    after = stage.service.view(SAM, trip.trip_id)
+    assert after.waiting_for == "pick" and after.pause_id != pick.pause_id
+
+
+def test_a_pick_of_an_offer_not_on_show_is_refused_with_its_reason(stage):
+    trip = stage.service.open_trip(SAM)
+    pick = stage.service.send_message(SAM, trip.trip_id, ASK)
+    with pytest.raises(InvalidRequest, match="that offer is not one of those on show"):
+        stage.service.answer(SAM, trip.trip_id, pick.pause_id, {"offer_id": "nope"})
+
+
+def test_an_unreadable_pick_is_refused_with_its_reason(stage):
+    trip = stage.service.open_trip(SAM)
+    pick = stage.service.send_message(SAM, trip.trip_id, ASK)
+    with pytest.raises(InvalidRequest, match="the selection could not be read"):
+        stage.service.answer(SAM, trip.trip_id, pick.pause_id, {"offer": 1})
+
+
+def test_the_travelers_own_approval_is_refused_with_its_reason(stage):
+    view = stage.to_approval()
+    with pytest.raises(InvalidRequest):
+        stage.service.answer(SAM, view.trip_id, view.pause_id, stage.yes(view))
+    assert stage.service.view(SAM, view.trip_id).approval.request.status == "pending"
 
 
 @pytest.mark.parametrize("text", ["", "   ", "x" * 4001, "Vancouver\x00 to Toronto", None, 7])
@@ -276,7 +310,9 @@ def test_the_stored_trail_is_the_threads_in_order_after_every_request(stage):
     assert trail() == thread_events(stage, trip.trip_id) and [e.event_type for e in trail()] == ["request_captured", "offers_searched", "policy_evaluated"]
 
     view = stage.service.answer(SAM, trip.trip_id, view.pause_id, {"offer_id": "over"})
-    view = stage.service.answer(SAM, trip.trip_id, view.pause_id, stage.yes(view))  # refused: recorded when it happens
+    with pytest.raises(InvalidRequest):
+        stage.service.answer(SAM, trip.trip_id, view.pause_id, stage.yes(view))  # refused: recorded before it is raised
+    view = stage.service.view(SAM, trip.trip_id)
     assert trail() == thread_events(stage, trip.trip_id) and trail()[-1].event_type == "approval_decision_refused"
     stage.service.answer(PRIYA, trip.trip_id, view.pause_id, stage.yes(view))
     assert trail() == thread_events(stage, trip.trip_id)

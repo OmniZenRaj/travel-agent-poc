@@ -132,6 +132,14 @@ def test_an_answer_when_nothing_is_waiting_or_for_another_pause_is_409(client):
     assert (stale.status_code, stale.json()["detail"]) == (409, "the trip is no longer waiting at that pause")
 
 
+def test_a_refused_answer_is_422_with_the_reason(client):
+    trip_id = client.post("/trips", headers=as_(SAM)).json()["trip_id"]
+    view = client.post(f"/trips/{trip_id}/messages", json={"text": ASK}, headers=as_(SAM)).json()
+    response = client.post(f"/trips/{trip_id}/answers", json={"pause_id": view["pause_id"], "answer": {"offer_id": "in"}}, headers=as_(PRIYA))
+    assert response.status_code == 422
+    assert response.json()["detail"] == "only the traveler can pick an offer"
+
+
 def test_the_store_being_down_is_503_and_names_nothing(client, stage, monkeypatch):
     def down(*args, **kwargs):
         raise RecordsUnavailable("OperationalError")
