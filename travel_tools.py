@@ -13,11 +13,20 @@ Checklist for every tool (docs: see memory "agent-tool-design-guides"):
 """
 
 import datetime as dt
+from typing import Annotated, Any
 
-from langchain.tools import ToolRuntime, tool
+from langchain.tools import InjectedToolArg, ToolRuntime, tool
+from pydantic import Field
 
 from domain_models import CallerContext, FlightOption, FlightSearchResult, TravelerContext, TripDraft
-from flight_search import nothing_left_note, rule_offers, search_offers, skipped_note
+from flight_search import (
+    empty_pool_status,
+    nothing_left_note,
+    nothing_shown_status,
+    rule_offers,
+    search_offers,
+    skipped_note,
+)
 from policy import policy_for
 from seed import POLICY_GROUPS, worker_in
 from trip import finalize
@@ -93,15 +102,14 @@ def search_flights(
 
     skipped = skipped_note(found, request)
     if not found.offers:
-        only_malformed = found.skipped_malformed and not (found.skipped_over_cap or found.skipped_other_currency)
-        if only_malformed:  # the vendor answered, but with nothing we could read: not "no flights"
+        if empty_pool_status(found) == "unavailable":  # nothing we could read: not "no flights"
             return FlightSearchResult(status="unavailable", note=f"{skipped}. {UNAVAILABLE}")
         return FlightSearchResult(status="no_results", note=skipped or "No flights matched that request.")
 
     ruled = rule_offers(found.offers, group, now, today)
     if not ruled.shown:
         note = "; ".join(filter(None, [nothing_left_note(ruled), skipped]))
-        return FlightSearchResult(status="blocked_by_policy" if ruled.blocked else "no_results", note=note)
+        return FlightSearchResult(status=nothing_shown_status(ruled), note=note)
 
     # SHORTCUT: the offers are discarded; only the options go back. offer_id is the vendor's global
     # id, not bound to this tenant, traveler or ruling. Real fix (the hold / booking tool): re-fetch
@@ -111,11 +119,25 @@ def search_flights(
     return FlightSearchResult(status="ok", options=options, note=skipped)
 
 
-@tool(args_schema=TripDraft)
+class SearchFlightsArguments(TripDraft):
+    """What LangChain validates a call against: the TripDraft the model writes, plus the runtime
+    LangChain adds before it validates. TripDraft refuses unknown fields, so the injected argument
+    has to be declared or every call would be refused. An injected field is left out of the schema
+    the model sees (a test checks the model sees exactly TripDraft).
+
+    The one model outside domain_models.py: that file must not import LangChain."""
+
+    runtime: Annotated[Any, InjectedToolArg] = Field(description="Injected by LangChain; never supplied by the model.")
+
+
+@tool(args_schema=SearchFlightsArguments)
 def travel_search_flights(runtime: ToolRuntime[CallerContext], **kwargs) -> str:
     """Searches for flights for the current traveler and returns up to 5 options they are allowed to
     book, each with its price, times, stops, cabin, airlines, refund and change terms, and whether it
-    is within their travel policy (and why not, if it is not).
+    is within their travel policy (and why not, if it is not). Options within policy come first.
+
+    It searches for one adult, the traveler, and prices are for that one person. It cannot search
+    for a group, a time of day or an airline: it accepts only the arguments listed, and rejects any other.
 
     Required: origin, destination and date. A trip is a round trip unless the traveler said one-way:
     give return_date, or set one_way to true. Use travel_get_traveler_context first if you need the
@@ -133,8 +155,8 @@ def travel_search_flights(runtime: ToolRuntime[CallerContext], **kwargs) -> str:
     changing or cancelling an existing trip.
     """
     # runtime.context is injected; the model never sees or supplies it. Arguments that do not fit
-    # TripDraft (an impossible date, an unknown cabin) never reach this function: LangChain returns
-    # them to the model as a tool error naming the field.
+    # TripDraft (an impossible date, an unknown cabin, a field it does not have such as passengers)
+    # never reach this function: LangChain returns them to the model as a tool error naming the field.
     # SHORTCUT: no audit event and no skill / permission check per call (as in the worked example).
     # Real fix: one wrapper that every tool goes through.
     draft = TripDraft(**kwargs)

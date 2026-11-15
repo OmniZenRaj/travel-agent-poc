@@ -12,11 +12,12 @@ import uuid
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
+from langchain.agents.middleware import ModelRequest, dynamic_prompt
 from langchain.messages import AIMessage, HumanMessage, ToolMessage
 
 from domain_models import CallerContext
 from llm import get_model
-from seed import WORKERS
+from seed import WORKERS, worker_in
 from travel_tools import TOOLS
 
 load_dotenv()
@@ -24,11 +25,21 @@ load_dotenv()
 SYSTEM_PROMPT = (
     "You are a corporate travel assistant. Use the tools to look things up; never guess facts about "
     "the traveler, policy or prices. If no tool can answer, say so. Keep answers short. "
-    f"Today is {dt.date.today().isoformat()}; a date with no year means the next time that date comes."
+    "Today is {today} for the traveler; a date with no year means the next time that date comes."
 )
 
+
+@dynamic_prompt
+def system_prompt(request: ModelRequest) -> str:
+    """Built for every model call, not once at import: "today" is the signed-in traveler's date
+    (the same one the tools count from), and it stays right in a process that runs past midnight."""
+    ctx = request.runtime.context
+    today = worker_in(ctx.tenant_id, ctx.traveler_id).local_date(dt.datetime.now(dt.UTC))
+    return SYSTEM_PROMPT.format(today=today.isoformat())
+
+
 # context_schema: the type of the per-run context. Tools read it through ToolRuntime; the model never sees it.
-agent = create_agent(get_model(), TOOLS, system_prompt=SYSTEM_PROMPT, context_schema=CallerContext)
+agent = create_agent(get_model(), TOOLS, middleware=[system_prompt], context_schema=CallerContext)
 
 
 def run(traveler_id: str, text: str) -> None:

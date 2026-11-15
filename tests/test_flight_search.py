@@ -6,7 +6,17 @@ from decimal import Decimal
 import pytest
 
 from domain_models import ApprovalRule, SearchResult, TripRequest
-from flight_search import SEARCH_POOL, SHOW, nothing_left_note, rule_offers, search_offers, skipped_note
+from domain_models import FlightSearchResult
+from flight_search import (
+    SEARCH_POOL,
+    SHOW,
+    empty_pool_status,
+    nothing_left_note,
+    nothing_shown_status,
+    rule_offers,
+    search_offers,
+    skipped_note,
+)
 from policy import policy_for
 from seed import POLICY_GROUPS, WORKERS
 from tests.conftest import NOW, StubVendor, make_leg, make_offer
@@ -59,12 +69,35 @@ def test_preferring_nonstop_ranks_nonstop_first_then_by_price():
     dear_connection = connecting("c2", "450.00")
     nonstop_a = make_offer(offer_id="n1", price="400.00")
     nonstop_b = make_offer(offer_id="n2", price="300.00")
-    found = SearchResult(offers=(cheap_connection, nonstop_b, nonstop_a, dear_connection), skipped_over_cap=2)
+    # Deliberately not in price order: the ranking, not the input, must put the cheaper one first.
+    found = SearchResult(offers=(dear_connection, nonstop_a, cheap_connection, nonstop_b), skipped_over_cap=2)
 
     result = search_offers(request(nonstop="prefer"), StubVendor(found))
 
     assert [o.offer_id for o in result.offers] == ["n2", "n1", "c1", "c2"]
     assert result.skipped_over_cap == 2  # what was left out stays on the result
+
+
+def test_a_required_nonstop_is_checked_on_what_comes_back():
+    """The vendor is asked for nonstop only, and not trusted to have obeyed."""
+    found = SearchResult(offers=(connecting("c1", "200.00"), make_offer(offer_id="n1", price="400.00")), skipped_over_cap=1)
+    result = search_offers(request(nonstop="require"), StubVendor(found))
+    assert [o.offer_id for o in result.offers] == ["n1"]
+    assert result.skipped_over_cap == 1
+
+
+@pytest.mark.parametrize(
+    ("counts", "status"),
+    [
+        (dict(), "no_results"),
+        (dict(skipped_malformed=20), "unavailable"),  # the vendor answered with nothing we could read
+        (dict(skipped_malformed=1, skipped_over_cap=7), "no_results"),
+        (dict(skipped_malformed=1, skipped_other_currency=2), "no_results"),
+        (dict(skipped_over_cap=3), "no_results"),
+    ],
+)
+def test_an_empty_pool_is_unavailable_only_when_unreadable_offers_are_the_sole_reason(counts, status):
+    assert empty_pool_status(SearchResult(**counts)) == status
 
 
 def test_without_a_preference_the_vendors_order_is_kept():
@@ -147,3 +180,34 @@ def test_nothing_left_note_says_why():
     none_blocked = rule_offers((make_offer(price="900.00"), make_offer(expires_at=NOW)), BLOCKING, NOW, NOW.date())
     assert nothing_left_note(some) is None
     assert nothing_left_note(none_blocked) == "1 offer was blocked by travel policy; 1 offer was no longer on sale"
+
+
+def test_nothing_shown_is_a_policy_block_when_anything_was_blocked():
+    blocked = rule_offers((make_offer(price="900.00"), make_offer(expires_at=NOW)), BLOCKING, NOW, NOW.date())
+    expired = rule_offers((make_offer(expires_at=NOW),), BLOCKING, NOW, NOW.date())
+    assert (nothing_shown_status(blocked), nothing_shown_status(expired)) == ("blocked_by_policy", "no_results")
+
+
+def test_offers_within_policy_come_first_and_keep_their_order():
+    """Cheapest first from the search, but a fare that needs an exception goes behind one that does not."""
+    pool = (
+        make_offer(offer_id="out1", price="600.00"),  # over the 500 USD cap: bookable with approval
+        make_offer(offer_id="in1", price="300.00"),
+        make_offer(offer_id="out2", price="700.00"),
+        make_offer(offer_id="in2", price="450.00"),
+    )
+    ruled = rule_offers(pool, DEFAULT, NOW, NOW.date())
+    assert [o.offer_id for o, _ in ruled.shown] == ["in1", "in2", "out1", "out2"]
+
+
+def test_an_offer_within_policy_is_not_cut_by_cheaper_ones_outside_it():
+    """Five fares outside policy ranked ahead of one within it: the one within policy is still shown, first."""
+    outside = [make_offer(offer_id=f"out{i}", price="900.00") for i in range(SHOW)]  # over the cap, ranked ahead
+    ruled = rule_offers((*outside, make_offer(offer_id="in", price="400.00")), DEFAULT, NOW, NOW.date())
+    assert [v.in_policy for _, v in ruled.shown] == [True] + [False] * (SHOW - 1)
+    assert ruled.shown[0][0].offer_id == "in"
+
+
+def test_the_result_holds_exactly_as_many_options_as_the_cut_keeps():
+    """FlightSearchResult.options has its own copy of the limit; if the two differ the tool raises."""
+    assert FlightSearchResult.model_json_schema()["properties"]["options"]["maxItems"] == SHOW

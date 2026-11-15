@@ -107,9 +107,18 @@ def test_an_incomplete_request_asks_and_never_calls_the_vendor():
     assert vendor.calls == []
 
 
-def test_the_search_uses_the_travelers_policy_currency():
+def test_the_search_uses_the_travelers_policy_currency(monkeypatch):
+    """Every seed policy is in USD, so the policy is switched to CAD: a hard-coded USD must fail here."""
+    monkeypatch.setattr(travel_tools, "POLICY_GROUPS", [g.model_copy(update={"currency": "CAD"}) for g in POLICY_GROUPS])
+    vendor = found(make_offer(currency="CAD"))
+    result = search_flights(CTX, trip(), vendor, now=NOW)
+    assert vendor.calls[0]["currency"] == "CAD"
+    assert result.options[0].price.currency == "CAD" and result.options[0].in_policy
+
+
+def test_a_currency_named_without_a_cap_does_not_change_the_search_currency():
     vendor = found(make_offer())
-    search_flights(CTX, trip(), vendor, now=NOW)
+    search_flights(CTX, trip(currency="EUR"), vendor, now=NOW)
     assert vendor.calls[0]["currency"] == "USD"
 
 
@@ -215,14 +224,27 @@ def test_through_an_agent_the_runtime_is_injected_and_the_result_parses(monkeypa
         expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(minutes=30),
     )
     vendor = found(offer)
-    args = {"origin": "yvr", "destination": "YYZ", "date": future.isoformat(), "one_way": True, "tenant_id": "globex_sbx"}
+    args = {"origin": "yvr", "destination": "YYZ", "date": future.isoformat(), "one_way": True}
 
     message = _run_tool_through_an_agent(args, monkeypatch, vendor)
 
     result = FlightSearchResult.model_validate_json(message.content)
     assert result.status == "ok" and result.options[0].offer_id == offer.offer_id
     assert vendor.calls[0]["origin"] == "YVR"  # normalized by finalize
-    assert "tenant_id" not in vendor.calls[0]  # an identity argument from the model goes nowhere
+
+
+@pytest.mark.parametrize("extra", [{"tenant_id": "globex_sbx"}, {"passengers": 3}, {"depart_after": "18:00"}])
+def test_through_an_agent_an_unknown_argument_is_refused_not_dropped(monkeypatch, extra):
+    """Dropping `passengers: 3` would return a one-person price the model reports as a price for three."""
+    vendor = found(make_offer())
+    args = {"origin": "YVR", "destination": "YYZ", "date": "2027-01-12", "one_way": True, **extra}
+    message = _run_tool_through_an_agent(args, monkeypatch, vendor)
+    assert message.status == "error" and next(iter(extra)) in message.content
+    assert vendor.calls == []
+
+
+def test_the_tool_description_says_it_searches_for_one_adult():
+    assert "one adult" in travel_search_flights.description
 
 
 def test_through_an_agent_an_impossible_date_comes_back_as_a_repairable_error(monkeypatch):

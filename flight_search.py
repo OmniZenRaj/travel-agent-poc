@@ -6,6 +6,7 @@ happened and says what time it is.
 """
 
 import datetime as dt
+from typing import Literal
 
 from domain_models import FlightOffer, RuledOffers, SearchResult, TravelPolicyGroup, TripRequest
 from policy import evaluate
@@ -32,10 +33,23 @@ def search_offers(request: TripRequest, vendor: FlightVendor) -> SearchResult:
         limit=SEARCH_POOL,
         cabin=request.cabin,
     )
+    if request.nonstop == "require":
+        # The vendor was asked for nonstop only; check what came back instead of trusting the filter.
+        nonstop = tuple(o for o in result.offers if o.max_stops == 0)
+        return result if len(nonstop) == len(result.offers) else result.model_copy(update={"offers": nonstop})
     if request.nonstop != "prefer":
         return result  # cheapest first, as the vendor returned them
     ranked = sorted(result.offers, key=lambda o: (o.max_stops > 0, o.price))
     return result.model_copy(update={"offers": tuple(ranked)})
+
+
+def empty_pool_status(result: SearchResult) -> Literal["no_results", "unavailable"]:
+    """What an empty search means. Call it only when the search returned no offers.
+
+    Offers the vendor sent but we could not read are a fault on the vendor's side, not "no
+    flights": the pool is unavailable when they are the only reason it is empty."""
+    only_malformed = result.skipped_malformed and not (result.skipped_over_cap or result.skipped_other_currency)
+    return "unavailable" if only_malformed else "no_results"
 
 
 def _offers(n: int) -> str:
@@ -58,7 +72,7 @@ def rule_offers(
     offers: tuple[FlightOffer, ...], group: TravelPolicyGroup, now: dt.datetime, today: dt.date
 ) -> RuledOffers:
     """Decide which offers may be shown: drop the expired, rule on the rest, drop what policy
-    blocks, keep the first SHOW. Counts what it dropped.
+    blocks, put the offers within policy first, keep the first SHOW. Counts what it dropped.
 
     Two clocks on purpose: `now` is an instant, compared with each offer's expiry; `today` is the
     traveler's calendar date (Worker.local_date), which policy counts days ahead from."""
@@ -67,11 +81,20 @@ def rule_offers(
     live = [o for o in offers if o.expires_at > now]
     ruled = [(o, evaluate(o, group, booked_on=today)) for o in live]
     bookable = [(o, v) for o, v in ruled if v.bookable]
+    # Within policy first, so a cheaper fare that needs an exception cannot push out one that does
+    # not. The sort is stable: inside each group the search order (nonstop, price) is kept.
+    bookable.sort(key=lambda pair: not pair[1].in_policy)
     return RuledOffers(
         shown=tuple(bookable[:SHOW]),
         expired=len(offers) - len(live),
         blocked=len(ruled) - len(bookable),
     )
+
+
+def nothing_shown_status(ruled: RuledOffers) -> Literal["blocked_by_policy", "no_results"]:
+    """What it means that the policy check left nothing to show. Call it only when it left nothing.
+    Blocked wins over expired: searching again will not help while policy forbids the flights."""
+    return "blocked_by_policy" if ruled.blocked else "no_results"
 
 
 def nothing_left_note(ruled: RuledOffers) -> str | None:

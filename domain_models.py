@@ -569,6 +569,13 @@ class FlightOffer(Fact):
     hold_terms: HoldTerms | None = None  # None = vendor did not say; treat as pay-now
     expires_at: AwareDatetime  # how long this quote can be turned into an order
 
+    @field_validator("refund_penalty", "change_penalty")
+    @classmethod
+    def _fee_is_not_negative(cls, fee: Money | None) -> Money | None:
+        if fee is not None and fee.amount < 0:
+            raise ValueError(f"a fee cannot be negative: {fee}")
+        return fee
+
     @property
     def fingerprint(self) -> str:
         """What an approval pins: flights, segments, cabins, fare brand, baggage, refund and change
@@ -723,11 +730,11 @@ class FlightSearchResult(AgentSchema):
             "unavailable: the search itself failed; follow `note`."
         )
     )
-    # 5 = flight_search.SHOW; a result is cut to that many before it is built.
+    # 5 = flight_search.SHOW; a result is cut to that many before it is built (a test keeps the two equal).
     options: tuple[FlightOption, ...] = Field(
         default=(),
         max_length=5,
-        description="Bookable options, nonstop first when the traveler prefers nonstop, then cheapest. Filled only when status is ok.",
+        description="Bookable options: those within travel policy first; inside each group nonstop first when the traveler prefers nonstop, then cheapest. Filled only when status is ok.",
     )
     problems: tuple[str, ...] = Field(
         default=(), description="What is missing or wrong in the request. Filled only when status is needs_input."
@@ -831,7 +838,12 @@ NonstopPreference = Literal["require", "prefer", "any"]
 
 
 class TripDraft(AgentSchema):
-    """LLM-facing: every field optional, so the model can say "not stated" instead of guessing."""
+    """LLM-facing: every field optional, so the model can say "not stated" instead of guessing.
+
+    An unknown field is refused, not dropped: a model that sends `passengers: 3` must be told the
+    search cannot do that, or it will report a one-person price as a price for three."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     origin: str | None = Field(default=None, description="IATA airport code, e.g. YVR")
     destination: str | None = Field(default=None, description="IATA airport code, e.g. YYZ")
@@ -839,7 +851,7 @@ class TripDraft(AgentSchema):
     return_date: dt.date | None = Field(default=None, description="Return date, only if stated")
     one_way: bool | None = Field(default=None, description="True only if the traveler explicitly said one-way")
     max_price: Decimal | None = Field(default=None, description="Cap on the whole trip, only if stated")
-    currency: str | None = Field(default=None, description="ISO 4217 currency of max_price")
+    currency: str | None = Field(default=None, description="ISO 4217 currency of max_price; ignored when there is no max_price")
     nonstop: NonstopPreference | None = Field(default=None, description="require = hard filter, prefer = ranking only")
     cabin: CabinClass | None = Field(default=None, description="Cabin the traveler asked for")
 

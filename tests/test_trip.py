@@ -59,7 +59,12 @@ def test_cap_without_currency_uses_the_policy_currency():
 
 def test_no_cap_still_searches_in_the_policy_currency():
     assert finalize(draft(), today=TODAY, default_currency="CAD")[0].currency == "CAD"
-    assert finalize(draft(currency="eur"), today=TODAY, default_currency="CAD")[0].currency == "EUR"
+
+
+def test_a_currency_with_no_cap_is_dropped():
+    """A currency is the cap's currency. Alone it would search in a currency policy cannot compare."""
+    assert finalize(draft(currency="eur"), today=TODAY, default_currency="CAD")[0].currency == "CAD"
+    assert finalize(draft(currency="euros"), today=TODAY, default_currency="CAD")[1] == []  # not even validated
 
 
 def test_problems_are_plain_language():

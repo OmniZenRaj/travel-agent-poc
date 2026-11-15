@@ -48,11 +48,14 @@ class DuffelVendor:
     name = "duffel"
 
     def __init__(self, token: str | None = None, base_url: str = "https://api.duffel.com"):
+        token = token or os.environ.get("DUFFEL_ACCESS_TOKEN")
+        if not token:  # a configuration fault, not an outage: say so instead of a bare KeyError
+            raise RuntimeError("DUFFEL_ACCESS_TOKEN is not set: add the Duffel test-mode token to .env")
         self.client = httpx.Client(
             base_url=base_url,
             timeout=60,
             headers={
-                "Authorization": f"Bearer {token or os.environ['DUFFEL_ACCESS_TOKEN']}",
+                "Authorization": f"Bearer {token}",
                 "Duffel-Version": "v2",
                 "Accept": "application/json",
                 "Content-Type": "application/json",

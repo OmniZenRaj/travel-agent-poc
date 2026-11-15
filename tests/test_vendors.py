@@ -141,3 +141,20 @@ def test_missing_cabin_is_flagged_not_assumed():
     raw = raw_offer()
     raw["slices"][0]["segments"][0]["passengers"] = [{}]
     assert normalize(raw).outbound.cabin_confirmed is False
+
+
+def test_a_missing_token_is_a_clear_configuration_error(monkeypatch):
+    monkeypatch.delenv("DUFFEL_ACCESS_TOKEN", raising=False)
+    with pytest.raises(RuntimeError, match="DUFFEL_ACCESS_TOKEN is not set"):
+        DuffelVendor()
+
+
+def test_the_vendor_is_built_once(monkeypatch):
+    import vendors
+
+    monkeypatch.setenv("DUFFEL_ACCESS_TOKEN", "duffel_test_placeholder")
+    vendors.get_vendor.cache_clear()
+    try:
+        assert vendors.get_vendor() is vendors.get_vendor()
+    finally:
+        vendors.get_vendor.cache_clear()

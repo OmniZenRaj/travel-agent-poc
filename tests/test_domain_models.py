@@ -610,3 +610,11 @@ def test_a_worker_needs_a_real_time_zone():
         Worker.model_validate({**data, "time_zone": "Pacific Time"})
     with pytest.raises(ValidationError):
         Worker.model_validate({k: v for k, v in data.items() if k != "time_zone"})
+
+
+@pytest.mark.parametrize("field", ["refund_penalty", "change_penalty"])
+def test_an_offer_cannot_carry_a_negative_fee(field):
+    """A negative fee would otherwise fail later, when the offer is turned into an option for the model."""
+    with pytest.raises(ValidationError, match="fee cannot be negative"):
+        make_offer(**{field: Money(amount=Decimal("-5.00"), currency="USD")})
+    assert make_offer(**{field: Money(amount=Decimal("0"), currency="USD")})  # free is allowed

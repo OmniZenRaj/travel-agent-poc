@@ -60,8 +60,11 @@ def finalize(
     for code in ("origin", "destination", "currency"):  # models and travelers both write "yvr"
         if code in data:
             data[code] = data[code].strip().upper()
-    # The search currency is the traveler's policy currency unless they named one, cap or no cap:
-    # policy compares fares in its own currency, so searching in another flags every offer.
+    # A currency belongs to a price cap. With no cap it is dropped, and the search runs in the
+    # traveler's policy currency: policy compares fares in its own currency, so a search in another
+    # one skips or flags every offer. Every price that comes back names its currency.
+    if "max_price" not in data:
+        data.pop("currency", None)
     data.setdefault("currency", default_currency)
     try:
         # Unset optional fields fall back to TripRequest defaults (any, economy).

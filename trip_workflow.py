@@ -24,17 +24,25 @@ from domain_models import (
     AuditEvent,
     AuditEventType,
     FlightOffer,
+    FlightSearchStatus,
     PolicyVerdict,
     CallerContext,
     TripDraft,
     TripRequest,
 )
-from flight_search import nothing_left_note, rule_offers, search_offers, skipped_note
+from flight_search import (
+    empty_pool_status,
+    nothing_left_note,
+    nothing_shown_status,
+    rule_offers,
+    search_offers,
+    skipped_note,
+)
 from llm import get_model
 from policy import policy_for
 from seed import POLICY_GROUPS, WORKERS, worker_in
 from trip import INTAKE_SYSTEM_PROMPT, finalize
-from vendors import DuffelVendor, FlightVendor, VendorError
+from vendors import VendorError, get_vendor
 
 load_dotenv()
 
@@ -50,6 +58,9 @@ class TripState(BaseModel):
     problems: list[str] = Field(default_factory=list)  # missing fields / validation errors from intake
     offers: list[FlightOffer] = Field(default_factory=list)
     search_note: str | None = None  # why there are few or no offers (skipped currencies, vendor down)
+    # Why there is nothing to show, in the agent tool's terms (flight_search decides it for both).
+    # None while there are offers.
+    search_status: FlightSearchStatus | None = None
     verdicts: list[PolicyVerdict] = Field(default_factory=list)
     # WOC fields, filled on the persistence + approval day.
     approval: ApprovalSnapshot | None = None
@@ -74,17 +85,20 @@ def _record(ctx: CallerContext, event_type: AuditEventType, subject_id: str | No
 
 
 # ------------------------------------------------------------------- nodes
-vendor: FlightVendor = DuffelVendor()
 # Default method = tool calling: the one structured-output path every Bedrock model supports.
 extractor = get_model().with_structured_output(TripDraft)
 
+
+def _now() -> dt.datetime:
+    """The one clock the nodes read: an instant in UTC. "Today" is derived from it per traveler."""
+    return dt.datetime.now(dt.UTC)
 
 
 def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     """LLM: traveler text -> TripDraft. Code: draft -> validated TripRequest, or a list of problems."""
     ctx = runtime.context  # read-only facts about this run; a node asks for it by adding the parameter
     worker = worker_in(ctx.tenant_id, ctx.traveler_id)
-    today = worker.local_date(dt.datetime.now(dt.UTC))  # the traveler's date, not the server's
+    today = worker.local_date(_now())  # the traveler's date, not the server's
     system = SystemMessage(INTAKE_SYSTEM_PROMPT.format(today=today))
     # Models require the conversation to start with the traveler. Drop anything before the first
     # human message; with no human message at all there is nothing to extract, so skip the model.
@@ -103,7 +117,15 @@ def intake(state: TripState, runtime: Runtime[CallerContext]) -> dict:
         event = _record(ctx, "request_captured", request=request.model_dump_json())
     else:
         event = _record(ctx, "clarification_requested", problems="; ".join(problems))
-    return {"request": request, "problems": problems, "offers": [], "verdicts": [], "search_note": None, "audit": event}
+    return {
+        "request": request,
+        "problems": problems,
+        "offers": [],
+        "verdicts": [],
+        "search_note": None,
+        "search_status": None,
+        "audit": event,
+    }
 
 
 def clarify(state: TripState) -> dict:
@@ -117,10 +139,10 @@ def planner(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     ctx = runtime.context
     req = state.request
     try:
-        result = search_offers(req, vendor)
+        result = search_offers(req, get_vendor())
     except VendorError:
         event = _record(ctx, "offers_searched", vendor="duffel", outcome="vendor unavailable")
-        return {"offers": [], "search_note": "The flight search is unavailable right now.", "audit": event}
+        return {"offers": [], "search_note": None, "search_status": "unavailable", "audit": event}
 
     # The whole ranked pool goes to the policy check; the cut to show happens after it,
     # so blocked offers cannot crowd out a bookable one further down the list.
@@ -133,13 +155,29 @@ def planner(state: TripState, runtime: Runtime[CallerContext]) -> dict:
         skipped_over_cap=result.skipped_over_cap or None,
         skipped_malformed=result.skipped_malformed or None,
     )
-    return {"offers": list(result.offers), "search_note": skipped_note(result, req), "audit": event}
+    return {
+        "offers": list(result.offers),
+        "search_note": skipped_note(result, req),
+        "search_status": None if result.offers else empty_pool_status(result),
+        "audit": event,
+    }
 
 
 def no_results(state: TripState) -> dict:
-    """Deterministic: never end silently. Say why there is nothing and what to do next."""
-    reason = state.search_note or "No flights matched that request"
-    text = f"I found no bookable flights. {reason.rstrip('.')}. You can change the request, or ask a travel admin to book it."
+    """Deterministic: never end silently. Say why there is nothing and what to do next. What to do
+    depends on why: a failed search is not the traveler's to fix, and a policy block is not fixed
+    by changing dates."""
+    reason = f" {state.search_note.rstrip('.')}." if state.search_note else ""
+    if state.search_status == "unavailable":
+        text = f"The flight search failed, so I cannot show flights right now.{reason} Please try again in a few minutes."
+    elif state.search_status == "blocked_by_policy":
+        text = (
+            f"There are flights, but your travel policy does not allow booking any of them.{reason} "
+            "Ask a travel admin, or request a policy exception."
+        )
+    else:
+        reason = reason or " No flights matched that request."
+        text = f"I found no bookable flights.{reason} You can change the request, or ask a travel admin to book it."
     return {"messages": [AIMessage(text)]}
 
 
@@ -150,7 +188,7 @@ def policy_check(state: TripState, runtime: Runtime[CallerContext]) -> dict:
     the whole pool, drop what policy blocks outright, keep the first few.
     """
     ctx = runtime.context
-    now = dt.datetime.now(dt.UTC)
+    now = _now()
     worker = worker_in(ctx.tenant_id, ctx.traveler_id)
     today = worker.local_date(now)  # the traveler's date, not the server's
     group = policy_for(worker, today, POLICY_GROUPS)
@@ -172,6 +210,7 @@ def policy_check(state: TripState, runtime: Runtime[CallerContext]) -> dict:
         "offers": [o for o, _ in ruled.shown],
         "verdicts": [v for _, v in ruled.shown],
         "search_note": note,
+        "search_status": None if ruled.shown else nothing_shown_status(ruled),
         "audit": event,
     }
 
