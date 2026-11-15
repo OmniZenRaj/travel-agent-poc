@@ -4,19 +4,30 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "gen:api": "npx --yes -p typescript@5.9.3 -p openapi-typescript@7.13.0 openapi-typescript openapi.json -o src/api/schema.d.ts",
+    "predev": "npm run gen:api",
     "dev": "vite",
+    "prebuild": "npm run gen:api",
     "build": "tsc -b && vite build",
+    "prelint": "npm run gen:api",
     "lint": "oxlint",
+    "pretest": "npm run gen:api",
+    "test": "vitest run",
     "preview": "vite preview"
   },
   "dependencies": {
     "@emotion/css": "^11.13.5",
+    "@tanstack/react-query": "^5.107.1",
+    "@tanstack/react-query-devtools": "^5.107.1",
     "@workday/canvas-kit-preview-react": "^16.2.21",
     "@workday/canvas-kit-react": "^16.2.21",
     "@workday/canvas-kit-styling": "^16.2.21",
     "@workday/canvas-tokens-web": "^4.5.1",
+    "openapi-fetch": "^0.17.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-error-boundary": "^6.1.6",
+    "react-router": "^8.5.1"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
@@ -25,6 +36,7 @@
     "@vitejs/plugin-react": "^6.1.2",
     "oxlint": "^1.90.0",
     "typescript": "~7.0.2",
-    "vite": "^8.3.6"
+    "vite": "^8.3.6",
+    "vitest": "^4.1.12"
   }
 }

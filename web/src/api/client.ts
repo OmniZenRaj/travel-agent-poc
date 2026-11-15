@@ -1,0 +1,51 @@
+import createClient, {type Client} from 'openapi-fetch';
+
+import type {paths} from './schema';
+
+export const API_BASE_URL: string = import.meta.env.VITE_API_URL ?? 'http://localhost:8080';
+
+export class ApiError extends Error {
+  status: number;
+  // The service's reason, when it gave one as text. FastAPI's own validation 422 carries a list: null then.
+  detail: string | null;
+
+  constructor(status: number, detail: string | null) {
+    super(detail ?? `Request failed with status ${status}`);
+    this.name = 'ApiError';
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+export interface ApiClientOptions {
+  baseUrl: string;
+  getToken: () => string | null;
+  onUnauthorized: () => void;
+  // Only for tests: a stand-in for the global fetch.
+  fetch?: (request: Request) => Promise<Response>;
+}
+
+export function createApiClient({baseUrl, getToken, onUnauthorized, fetch}: ApiClientOptions): Client<paths> {
+  const client = createClient<paths>({baseUrl, fetch});
+  client.use({
+    onRequest({request}) {
+      const token = getToken();
+      if (token) request.headers.set('Authorization', `Bearer ${token}`);
+      return request;
+    },
+    onResponse({response}) {
+      if (response.status === 401) onUnauthorized();
+      return response;
+    },
+  });
+  return client;
+}
+
+export function unwrap<T>(result: {data?: T; error?: unknown; response: Response}): T {
+  if (result.error !== undefined || result.data === undefined) {
+    const body = result.error as {detail?: unknown} | null | undefined;
+    const detail = typeof body?.detail === 'string' ? body.detail : null;
+    throw new ApiError(result.response.status, detail);
+  }
+  return result.data;
+}
