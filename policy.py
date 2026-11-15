@@ -35,6 +35,21 @@ def policy_for(worker: Worker, on: dt.date, groups: list[TravelPolicyGroup]) -> 
     return current[DEFAULT_POLICY_ID]
 
 
+def policy_that_ruled(verdict: PolicyVerdict, tenant_id: str, groups: list[TravelPolicyGroup]) -> TravelPolicyGroup | None:
+    """The exact version of the policy a verdict was made under, or None when it is no longer on
+    file. What follows from a verdict (who approves it) goes by the version that ruled, not by
+    whichever version is in effect when the question is asked."""
+    for g in groups:
+        if (g.tenant_id, g.policy_id, g.effective_from, g.rules_fingerprint) == (
+            tenant_id,
+            verdict.policy_id,
+            verdict.policy_effective_from,
+            verdict.rules_fingerprint,
+        ):
+            return g
+    return None
+
+
 def _highest_cabin(rules: FlightRules, leg: FlightLeg) -> CabinClass:
     allowed = rules.highest_cabin
     for step in sorted(rules.highest_cabin_by_duration, key=lambda s: s.min_hours):

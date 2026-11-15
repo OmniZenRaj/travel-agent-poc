@@ -1,6 +1,13 @@
 """Shared builders. Everything here is pure: no network, no model calls."""
 
 import datetime as dt
+import os
+
+# Tests must not send traces to LangSmith: .env turns tracing on, and a graph run in a test would
+# upload the run and use up the account's trace allowance. Set before anything loads .env
+# (load_dotenv does not override a variable that is already set).
+os.environ["LANGSMITH_TRACING"] = "false"
+os.environ["LANGCHAIN_TRACING_V2"] = "false"
 from decimal import Decimal
 
 import pytest

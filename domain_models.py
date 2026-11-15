@@ -1806,11 +1806,45 @@ class ApprovalRequest(BusinessObject):
             problems.append(f"request is {self.status}, not pending")
         if decision.decided_at < self.requested_at:
             problems.append("decision predates the request")
-        if decision.decided_at > self.respond_by:
-            problems.append("decision arrived after respond_by")
-        if decision.decided_at > snapshot.window_closes_at:
-            problems.append("decision arrived after the offer window closed")
+        problems += self.lateness(decision.decided_at, snapshot)
         return tuple(problems)
+
+    def lateness(self, at: dt.datetime, snapshot: ApprovalSnapshot) -> list[str]:
+        """Why an answer given at `at` is too late; empty when it is in time. A deadline is closed
+        at the instant itself, as the commit gate reads it (`now >= window_closes_at`): an answer
+        on the deadline would approve something that can no longer be booked."""
+        late = []
+        if at >= self.respond_by:
+            late.append("decision arrived after respond_by")
+        if at >= snapshot.window_closes_at:
+            late.append("decision arrived after the offer window closed")
+        return late
+
+    def _become(self, status: ApprovalRequestStatus, allowed_from: tuple[str, ...]) -> "ApprovalRequest":
+        if self.status not in allowed_from:
+            raise ValueError(f"a {self.status} approval request cannot become {status}")
+        return ApprovalRequest.model_validate(self.model_dump() | {"status": status})
+
+    def decided_by(self, decision: ApprovalDecision, snapshot: ApprovalSnapshot) -> "ApprovalRequest":
+        """The only way a pending request becomes approved or rejected. Refuses a decision that
+        problems_with objects to."""
+        problems = self.problems_with(decision, snapshot)
+        if problems:
+            raise ValueError("decision cannot be recorded: " + "; ".join(problems))
+        return self._become("approved" if decision.approved else "rejected", ("pending",))
+
+    def expired(self) -> "ApprovalRequest":
+        """Nobody answered in time, or an approval was not used before its window closed."""
+        return self._become("expired", ("pending", "approved"))
+
+    def cancelled(self) -> "ApprovalRequest":
+        """The traveler moved on (a new request) before the approval was used."""
+        return self._become("cancelled", ("pending", "approved"))
+
+    @property
+    def open(self) -> bool:
+        """Still waiting for an answer, or approved and not yet used by a booking."""
+        return self.status in ("pending", "approved")
 
     def commit_problems(
         self,
@@ -1852,6 +1886,48 @@ class ApprovalRequest(BusinessObject):
             elif current_total != snapshot.total:
                 problems.append(f"price changed: approved {snapshot.total}, now {current_total}")
         return tuple(problems)
+
+
+# --- what a paused run shows a client, and what the client sends back ---
+# The graph pauses twice (trip_workflow.py): for the traveler to pick an offer, and for an approver
+# to answer. A prompt is what the pause shows. An answer comes from a UI, so it is untrusted input:
+# strict fields, validated where it is read, and it never carries who is answering (that is the
+# signed-in user of the session the answer arrives in).
+class OfferSelectionPrompt(Fact):
+    kind: Literal["select_offer"] = "select_offer"
+    offer_ids: tuple[str, ...] = Field(min_length=1)  # the offers on show; the answer must be one of them
+
+
+class OfferSelection(Fact):
+    """The traveler's pick."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    offer_id: str | None = Field(max_length=200)  # None = none of these
+
+
+class ApprovalPrompt(Fact):
+    """What an approver is shown: the request, exactly what they are asked to approve, and the offer."""
+
+    kind: Literal["approve_trip"] = "approve_trip"
+    request: ApprovalRequest
+    snapshot: ApprovalSnapshot
+    offer: FlightOffer
+
+
+class ApprovalAnswer(Fact):
+    """An approver's answer as their client sends it. It names what was on their screen: which
+    snapshot, and the fingerprint of its content. Both are needed. The fingerprint leaves out the
+    offer's id and expiry, so the same flights at the same price searched again have the same
+    fingerprint: without the snapshot id, a late answer to a cancelled request would fit its
+    replacement. Code adds who answered and when, and that makes an ApprovalDecision."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    snapshot_id: str = Field(max_length=200)
+    offer_fingerprint: str = Field(max_length=200)
+    approved: bool
+    comment: str | None = Field(default=None, max_length=500)
 
 
 # The commit state machine. A Booking row is written as "committing" BEFORE the vendor is called,
@@ -2039,14 +2115,21 @@ class ExpenseReport(Fact):
 # ------------------------------------------------------------------- audit
 AuditEventType = Literal[
     "trip_created",
+    "message_refused",  # a message on a trip's thread from someone who is not its traveler
     "request_captured",
     "clarification_requested",
     "offers_searched",
     "offers_presented",
     "policy_evaluated",
     "exception_requested",
+    "offer_selected",  # the traveler picked one of the offers on show
+    "offer_selection_refused",  # a pick that could not be accepted: who tried, and why
     "approval_requested",
+    "approval_not_requested",  # a picked offer that could not be sent for approval, and why
     "approval_decided",
+    "approval_decision_refused",  # an answer that could not be recorded: who tried, and why
+    "approval_expired",
+    "approval_cancelled",
     "booking_committed",
     "booking_failed",
     "itinerary_changed",
