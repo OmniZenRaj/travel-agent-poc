@@ -1,11 +1,10 @@
-import {useFormStatus} from 'react-dom';
 import {TertiaryButton} from '@workday/canvas-kit-react/button';
 import {Heading} from '@workday/canvas-kit-react/text';
 import {createStyles, cssVar} from '@workday/canvas-kit-styling';
 import {system} from '@workday/canvas-tokens-web';
 
 import type {FlightOption} from '../api/types';
-import {OfferCard} from './OfferCard.tsx';
+import {OfferCard, type Pick} from './OfferCard.tsx';
 
 const styles = {
   list: createStyles({
@@ -16,37 +15,32 @@ const styles = {
   none: createStyles({alignSelf: 'flex-start'}),
 };
 
-function NoneButton({disabled}: {disabled: boolean}) {
-  const {pending} = useFormStatus();
-  return (
-    <TertiaryButton type="submit" disabled={disabled || pending}>
-      None of these
-    </TertiaryButton>
-  );
-}
-
 interface OfferListProps {
   options: FlightOption[];
-  // The viewer is choosing now (stage pick and owner). `onChoose(null)` is "None of these".
-  onChoose?: (offerId: string | null) => Promise<void>;
+  // The viewer is choosing now (stage pick and owner). A form without an offer id is "None of these".
+  pick?: Pick;
+  // A pick is in flight: every button is off.
   busy?: boolean;
 }
 
-export function OfferList({options, onChoose, busy = false}: OfferListProps) {
+export function OfferList({options, pick, busy = false}: OfferListProps) {
   if (options.length === 0) return null;
   return (
-    <section className={styles.list} aria-labelledby={onChoose ? 'choose-flight' : undefined} aria-label={onChoose ? undefined : 'Flights'}>
-      {onChoose && (
+    <section className={styles.list} aria-labelledby={pick ? 'choose-flight' : undefined} aria-label={pick ? undefined : 'Flights'}>
+      {pick && (
         <Heading size="medium" as="h2" id="choose-flight">
           Choose a flight
         </Heading>
       )}
       {options.map((option) => (
-        <OfferCard key={option.offer_id} option={option} onRequest={onChoose} busy={busy} />
+        <OfferCard key={option.offer_id} option={option} pick={pick} busy={busy} />
       ))}
-      {onChoose && (
-        <form className={styles.none} action={() => onChoose(null)}>
-          <NoneButton disabled={busy} />
+      {pick && (
+        <form className={styles.none} action={pick.action}>
+          <input type="hidden" name="pause_id" value={pick.pauseId} />
+          <TertiaryButton type="submit" disabled={busy}>
+            None of these
+          </TertiaryButton>
         </form>
       )}
     </section>

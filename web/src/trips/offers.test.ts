@@ -1,7 +1,7 @@
 import {describe, expect, it} from 'vitest';
 import {ApiError} from '../api/client';
-import type {ApprovalRecord} from '../api/types';
-import {MOVED_ON_NOTE, chooseFailure, formatStops, optionFromApproval} from './offers';
+import type {ApprovalRecord, FlightOption, TripView} from '../api/types';
+import {MOVED_ON_NOTE, chooseFailure, formatStops, optionFromApproval, shownOptions} from './offers';
 
 describe('formatStops', () => {
   it('words the count', () => {
@@ -114,11 +114,45 @@ describe('chooseFailure', () => {
     });
   });
 
-  it('is generic for a busy 409, a 422 without text, a 500 and a non-API error', () => {
+  it('shows the service\'s text for a busy 409 and a 503, without refetching', () => {
+    expect(chooseFailure(new ApiError(409, 'The trip is busy'))).toEqual({refetch: false, message: 'The trip is busy'});
+    expect(chooseFailure(new ApiError(503, 'The travel agent is not available'))).toEqual({
+      refetch: false,
+      message: 'The travel agent is not available',
+    });
+  });
+
+  it('is generic for a 422 without text, a 500 without text and a non-API error', () => {
     const generic = {refetch: false, message: 'The request could not be sent. Try again.'};
-    expect(chooseFailure(new ApiError(409, 'The trip is busy'))).toEqual(generic);
     expect(chooseFailure(new ApiError(422, null))).toEqual(generic);
     expect(chooseFailure(new ApiError(500, null))).toEqual(generic);
     expect(chooseFailure(new TypeError('network'))).toEqual(generic);
+  });
+});
+
+describe('shownOptions', () => {
+  const fresh = [{offer_id: 'new-1'}, {offer_id: 'new-2'}] as FlightOption[];
+  const withApproval = (status: ApprovalRecord['request']['status']) =>
+    ({options: fresh, approval: {...approval, request: {...approval.request, status}}}) as unknown as TripView;
+  const ids = (options: FlightOption[]) => options.map((o) => o.offer_id);
+
+  it.each(['approval_pending', 'approved', 'rejected', 'expired', 'cancelled'] as const)(
+    'shows the approval\'s offer at stage %s',
+    (stage) => {
+      expect(ids(shownOptions(withApproval('pending'), stage))).toEqual(['o1']);
+    },
+  );
+
+  it('shows the new offers when an old cancelled approval sits beside a new pick', () => {
+    expect(ids(shownOptions(withApproval('cancelled'), 'pick'))).toEqual(['new-1', 'new-2']);
+  });
+
+  it('does not show the old approval\'s offer while a new search is running', () => {
+    expect(ids(shownOptions(withApproval('approved'), 'busy'))).toEqual(['new-1', 'new-2']);
+    expect(ids(shownOptions({...withApproval('approved'), options: []}, 'busy'))).toEqual([]);
+  });
+
+  it('shows the view\'s offers when there is no approval', () => {
+    expect(ids(shownOptions({options: fresh, approval: null} as unknown as TripView, 'pick'))).toEqual(['new-1', 'new-2']);
   });
 });

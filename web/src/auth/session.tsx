@@ -34,6 +34,8 @@ export function SessionProvider({children}: {children: ReactNode}) {
     readEndedReason(tabStorage()),
   );
 
+  // SHORTCUT: /dev/token exists only on the Vite dev server (web/dev/signIn.ts); a production build
+  // has no sign-in. The real fix is OIDC sign-in with Workday as the identity provider.
   const signIn = useCallback(async (workerId: string) => {
     const response = await fetch('/dev/token', {
       method: 'POST',

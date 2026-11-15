@@ -24,7 +24,8 @@ export function refusal(
   const origin = req.headers['origin'];
   // Browsers send Origin on every POST; only a GET may omit it.
   if (origin === undefined && req.method === 'POST') return 'Origin header required.';
-  if (origin !== undefined && origin !== server.origin && origin !== sibling(server.origin)) {
+  // Only the dev server's own origin: the API's CORS allows http://localhost:5173 and nothing else.
+  if (origin !== undefined && origin !== server.origin) {
     return 'Origin not allowed.';
   }
   if (req.method === 'POST') {
@@ -32,13 +33,6 @@ export function refusal(
     if (type !== 'application/json') return 'Content-Type must be application/json.';
   }
   return null;
-}
-
-/** The same port on the other loopback name (localhost <-> 127.0.0.1). */
-function sibling(origin: string): string {
-  return origin.includes('//localhost:')
-    ? origin.replace('//localhost:', '//127.0.0.1:')
-    : origin.replace('//127.0.0.1:', '//localhost:');
 }
 
 function readBody(req: IncomingMessage): Promise<string> {

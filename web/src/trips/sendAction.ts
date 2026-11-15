@@ -20,11 +20,16 @@ const FAILED = 'That message could not be sent.';
 const isTimeout = (error: unknown) =>
   error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError');
 
+// The message as it will be sent; empty means nothing is sent (and nothing is asked first).
+export function messageText(form: FormData): string {
+  return String(form.get('text') ?? '').trim();
+}
+
 export function makeSendAction({send, apply, addOptimistic, onBusy}: SendDeps) {
   let inFlight = false; // besides the disabled button: a second submit must not start a second run
 
   return async (prev: SendState, form: FormData): Promise<SendState> => {
-    const text = String(form.get('text') ?? '').trim();
+    const text = messageText(form);
     if (!text || inFlight) return prev;
     inFlight = true;
     addOptimistic(text);

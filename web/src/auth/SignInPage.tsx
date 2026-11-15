@@ -33,6 +33,8 @@ export function SignInPage() {
   const [workers, setWorkers] = useState<Worker[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // SHORTCUT: /dev/workers exists only on the Vite dev server (web/dev/signIn.ts). The real fix is
+  // OIDC sign-in with Workday as the identity provider, with no worker picker.
   useEffect(() => {
     let cancelled = false;
     fetch('/dev/workers')

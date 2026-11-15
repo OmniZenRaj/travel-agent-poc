@@ -17,9 +17,9 @@ describe('refusal', () => {
     expect(refusal({method: 'GET', headers: {}}, server)).toBeNull();
   });
 
-  it('allows the 127.0.0.1 origin', () => {
+  it('refuses the 127.0.0.1 origin (the API allows only http://localhost:5173)', () => {
     const req = {...post, headers: {...post.headers, origin: 'http://127.0.0.1:5173'}};
-    expect(refusal(req, {...server, host: '127.0.0.1'})).toBeNull();
+    expect(refusal(req, {...server, host: '127.0.0.1'})).not.toBeNull();
   });
 
   it.each(['0.0.0.0', '192.168.1.5', 'true'])('refuses a non-loopback bind %s', (host) => {

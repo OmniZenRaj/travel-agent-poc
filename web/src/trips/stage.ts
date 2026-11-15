@@ -34,6 +34,24 @@ export function tripStage(view: TripView): TripStage {
   }
 }
 
+// The approval (its status and its offer) is shown only at the stages that are about it: an older
+// approval, cancelled when the traveler spoke again, stays in the view but is not the trip's state.
+export function showsApproval(stage: TripStage): boolean {
+  switch (stage) {
+    case 'approval_pending':
+    case 'approved':
+    case 'rejected':
+    case 'expired':
+    case 'cancelled':
+      return true;
+    case 'busy':
+    case 'failed':
+    case 'pick':
+    case 'conversation':
+      return false;
+  }
+}
+
 export function isOwner(view: TripView, workerId: string): boolean {
   return view.owner_id === workerId;
 }
@@ -91,7 +109,7 @@ export function approvalLabel(
     case 'cancelled':
       return {
         status: 'Canceled',
-        detail: 'You sent a new message, so the request was canceled',
+        detail: 'The traveler sent a new message, so the request was canceled',
         variant: 'neutral',
       };
   }
@@ -103,15 +121,7 @@ export function nextStepLine(stage: TripStage, view: TripView, options: InstantO
   switch (stage) {
     case 'pick':
       return 'Choose a flight to request approval';
-    case 'approval_pending':
-    case 'approved':
-    case 'rejected':
-    case 'expired':
-    case 'cancelled':
-      return view.approval ? approvalLabel(view.approval, names, options).detail : null;
-    case 'busy':
-    case 'failed':
-    case 'conversation':
-      return null;
+    default:
+      return showsApproval(stage) && view.approval ? approvalLabel(view.approval, names, options).detail : null;
   }
 }

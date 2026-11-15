@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from 'vitest';
 
-import {ApiError, createApiClient, unwrap} from './client';
+import {ApiError, createApiClient, retryRead, unwrap} from './client';
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
@@ -65,5 +65,18 @@ describe('createApiClient middleware', () => {
     const {client, onUnauthorized} = make(409, 'tok-1');
     await client.GET('/me');
     expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+});
+
+describe('retryRead', () => {
+  it.each([401, 403, 404, 409, 422])('does not retry a %s', (status) => {
+    expect(retryRead(0, new ApiError(status, null))).toBe(false);
+  });
+  it('retries a 5xx or a network failure twice', () => {
+    for (const error of [new ApiError(503, null), new TypeError('Failed to fetch')]) {
+      expect(retryRead(0, error)).toBe(true);
+      expect(retryRead(1, error)).toBe(true);
+      expect(retryRead(2, error)).toBe(false);
+    }
   });
 });

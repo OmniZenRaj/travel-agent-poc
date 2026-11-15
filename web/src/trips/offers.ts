@@ -1,6 +1,7 @@
 import {ApiError} from '../api/client';
 import {isMovedOn} from '../api/trips';
-import type {ApprovalRecord, FlightOption, FlightOptionLeg} from '../api/types';
+import type {ApprovalRecord, FlightOption, FlightOptionLeg, TripView} from '../api/types';
+import {showsApproval, type TripStage} from './stage';
 
 type OfferLeg = ApprovalRecord['offer']['outbound'];
 
@@ -59,6 +60,13 @@ export function optionFromApproval(approval: ApprovalRecord): FlightOption {
   } satisfies FlightOption;
 }
 
+// The offers on show: at an approval stage the view no longer carries them, so the flight is the
+// approval's own. Any other stage shows the view's offers, even beside an older approval.
+export function shownOptions(view: TripView, stage: TripStage): FlightOption[] {
+  if (showsApproval(stage) && view.approval) return [optionFromApproval(view.approval)];
+  return view.options;
+}
+
 export const MOVED_ON_NOTE = 'This trip moved on. Here is where it stands now.';
 
 export interface ChooseFailure {
@@ -66,11 +74,12 @@ export interface ChooseFailure {
   message: string;
 }
 
-// What the screen does when a pick is refused or fails. The service's texts are shown as they are.
+// What the screen does when a pick is refused or fails. The service's texts are shown as they are;
+// only a trip that moved on or a refused offer (422) means the screen is stale.
 export function chooseFailure(error: unknown): ChooseFailure {
   if (isMovedOn(error)) return {refetch: true, message: MOVED_ON_NOTE};
-  if (error instanceof ApiError && error.status === 422 && error.detail) {
-    return {refetch: true, message: error.detail};
+  if (error instanceof ApiError && error.detail) {
+    return {refetch: error.status === 422, message: error.detail};
   }
   return {refetch: false, message: 'The request could not be sent. Try again.'};
 }

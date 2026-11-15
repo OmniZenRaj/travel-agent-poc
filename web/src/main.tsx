@@ -20,9 +20,10 @@ import '@workday/canvas-tokens-web/css/sana/_variables.css';
 
 import App from './App.tsx';
 import {ApiProvider} from './api/ApiProvider.tsx';
+import {retryRead} from './api/client';
 import {SessionProvider} from './auth/session.tsx';
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({defaultOptions: {queries: {retry: retryRead}}});
 
 // `fonts` is a list of @font-face rules (Sana Sans, IBM Plex Mono), loaded from Workday's CDN.
 injectGlobal(...fonts);

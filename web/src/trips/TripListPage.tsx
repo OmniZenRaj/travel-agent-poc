@@ -1,5 +1,6 @@
 import {useMutation, useQueryClient, useSuspenseQuery} from '@tanstack/react-query';
 import {PrimaryButton} from '@workday/canvas-kit-react/button';
+import {InformationHighlight} from '@workday/canvas-kit-react/information-highlight';
 import {Table} from '@workday/canvas-kit-react/table';
 import {BodyText, Heading} from '@workday/canvas-kit-react/text';
 import {createStyles, cssVar} from '@workday/canvas-kit-styling';
@@ -63,7 +64,12 @@ export function TripListPage() {
         </Heading>
         {list.trips.length > 0 && startButton}
       </div>
-      {start.isError && <BodyText size="medium">The trip could not be started. Try again.</BodyText>}
+      {start.isError && (
+        <InformationHighlight variant="critical" role="alert">
+          <InformationHighlight.Icon />
+          <InformationHighlight.Heading>The trip could not be started. Try again.</InformationHighlight.Heading>
+        </InformationHighlight>
+      )}
       {list.trips.length === 0 ? (
         <div className={styles.empty}>
           <BodyText size="medium">No trips yet</BodyText>

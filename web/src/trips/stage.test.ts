@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import type {ApprovalRecord, TripView} from '../api/types';
-import {approvalLabel, isOwner, nextStepLine, tripStage} from './stage';
+import {approvalLabel, isOwner, nextStepLine, showsApproval, tripStage} from './stage';
 
 type Status = ApprovalRecord['request']['status'];
 
@@ -119,7 +119,7 @@ describe('approvalLabel', () => {
   it('cancelled', () => {
     expect(approvalLabel(approval('cancelled'), view().names!, opts)).toEqual({
       status: 'Canceled',
-      detail: 'You sent a new message, so the request was canceled',
+      detail: 'The traveler sent a new message, so the request was canceled',
       variant: 'neutral',
     });
   });
@@ -145,5 +145,14 @@ describe('nextStepLine', () => {
   });
   it('is null when a decided stage has no approval record', () => {
     expect(nextStepLine('approved', view())).toBeNull();
+  });
+});
+
+describe('showsApproval', () => {
+  it.each(['approval_pending', 'approved', 'rejected', 'expired', 'cancelled'] as const)('is true at %s', (stage) => {
+    expect(showsApproval(stage)).toBe(true);
+  });
+  it.each(['busy', 'failed', 'pick', 'conversation'] as const)('is false at %s', (stage) => {
+    expect(showsApproval(stage)).toBe(false);
   });
 });

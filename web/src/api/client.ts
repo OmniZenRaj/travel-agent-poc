@@ -17,6 +17,12 @@ export class ApiError extends Error {
   }
 }
 
+// A read the service refused (4xx) will be refused again; a 5xx or a network failure is tried twice more.
+export function retryRead(failureCount: number, error: unknown): boolean {
+  if (error instanceof ApiError && error.status < 500) return false;
+  return failureCount < 2;
+}
+
 export interface ApiClientOptions {
   baseUrl: string;
   getToken: () => string | null;

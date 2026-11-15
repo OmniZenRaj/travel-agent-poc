@@ -7,7 +7,7 @@ import {system} from '@workday/canvas-tokens-web';
 
 import type {TripView} from '../api/types';
 import {formatDay} from '../format';
-import {approvalLabel, nextStepLine, type TripStage} from './stage';
+import {approvalLabel, nextStepLine, showsApproval, type TripStage} from './stage';
 
 const styles = {
   heading: createStyles({
@@ -31,7 +31,7 @@ interface TripHeadingProps {
 }
 
 export function TripHeading({view, stage, statusRef}: TripHeadingProps) {
-  const label = view.approval ? approvalLabel(view.approval, view.names ?? {}) : null;
+  const label = showsApproval(stage) && view.approval ? approvalLabel(view.approval, view.names ?? {}) : null;
   const nextStep = nextStepLine(stage, view);
   return (
     <div className={styles.heading}>

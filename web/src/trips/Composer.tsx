@@ -10,7 +10,7 @@ import {createStyles, cssVar} from '@workday/canvas-kit-styling';
 import {system} from '@workday/canvas-tokens-web';
 
 import {MAX_MESSAGE_CHARACTERS, type TripView} from '../api/types';
-import type {SendState} from './sendAction';
+import {messageText, type SendState} from './sendAction';
 import type {TripStage} from './stage';
 
 const styles = {
@@ -80,6 +80,10 @@ export function Composer({view, stage, owner, state, formAction}: ComposerProps)
   }
 
   const approvalPending = stage === 'approval_pending';
+  // An empty message sends nothing, so there is nothing to confirm.
+  const askFirst = () => {
+    if (formRef.current && messageText(new FormData(formRef.current))) confirm.events.show();
+  };
 
   return (
     <>
@@ -105,7 +109,7 @@ export function Composer({view, stage, owner, state, formAction}: ComposerProps)
           {notice?.kind === 'error' && <FormField.Hint role="alert">{notice.text}</FormField.Hint>}
           {notice?.kind === 'working' && <FormField.Hint>{notice.text}</FormField.Hint>}
         </FormField>
-        <SendButton busy={view.busy} onAsk={approvalPending ? confirm.events.show : null} buttonRef={sendRef} />
+        <SendButton busy={view.busy} onAsk={approvalPending ? askFirst : null} buttonRef={sendRef} />
       </form>
       <Modal model={confirm}>
         <Modal.Overlay>

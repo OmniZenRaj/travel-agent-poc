@@ -1,4 +1,3 @@
-import {useFormStatus} from 'react-dom';
 import {SecondaryButton} from '@workday/canvas-kit-react/button';
 import {Card} from '@workday/canvas-kit-react/card';
 import {BodyText, Heading, Subtext} from '@workday/canvas-kit-react/text';
@@ -65,23 +64,20 @@ function feeLine(kind: 'Refund' | 'Change', allowed: boolean | null, fee: Flight
   return `${kind} fee: ${formatFee(fee)}`;
 }
 
-function RequestButton({disabled}: {disabled: boolean}) {
-  const {pending} = useFormStatus();
-  return (
-    <SecondaryButton type="submit" disabled={disabled || pending}>
-      Request approval
-    </SecondaryButton>
-  );
+// The page's pick action and the pause the offers were drawn from (a stale pause is refused, 409).
+export interface Pick {
+  action: (form: FormData) => void;
+  pauseId: string;
 }
 
 interface OfferCardProps {
   option: FlightOption;
-  // Present only when the viewer may pick (display only: the service decides). Resolves once the request is done.
-  onRequest?: (offerId: string) => Promise<void>;
+  // Present only when the viewer may pick (display only: the service decides).
+  pick?: Pick;
   busy?: boolean;
 }
 
-export function OfferCard({option, onRequest, busy = false}: OfferCardProps) {
+export function OfferCard({option, pick, busy = false}: OfferCardProps) {
   const headingId = `offer-${option.offer_id}`;
   return (
     <Card as="article" aria-labelledby={headingId}>
@@ -116,9 +112,13 @@ export function OfferCard({option, onRequest, busy = false}: OfferCardProps) {
           <Subtext size="large">{feeLine('Refund', option.refundable, option.refund_fee)}</Subtext>
           <Subtext size="large">{feeLine('Change', option.changeable, option.change_fee)}</Subtext>
         </div>
-        {onRequest && (
-          <form action={() => onRequest(option.offer_id)}>
-            <RequestButton disabled={busy} />
+        {pick && (
+          <form action={pick.action}>
+            <input type="hidden" name="pause_id" value={pick.pauseId} />
+            <input type="hidden" name="offer_id" value={option.offer_id} />
+            <SecondaryButton type="submit" disabled={busy}>
+              Request approval
+            </SecondaryButton>
           </form>
         )}
       </div>

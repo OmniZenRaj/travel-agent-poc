@@ -2,7 +2,7 @@ import {describe, expect, it, vi} from 'vitest';
 
 import {ApiError} from '../api/client';
 import type {TripView} from '../api/types';
-import {makeSendAction, type SendState} from './sendAction';
+import {makeSendAction, messageText, type SendState} from './sendAction';
 
 const view = {trip_id: 't-1'} as TripView;
 const empty: SendState = {notice: null, draft: ''};
@@ -99,5 +99,13 @@ describe('makeSendAction', () => {
     void action(empty, form('three')); // the guard is released once the first send settles
     expect(deps.send).toHaveBeenCalledTimes(2);
     resolve(view);
+  });
+});
+
+describe('messageText', () => {
+  it('is the trimmed text, empty for blank or missing text', () => {
+    expect(messageText(form('  hi  '))).toBe('hi');
+    expect(messageText(form('   '))).toBe('');
+    expect(messageText(new FormData())).toBe('');
   });
 });

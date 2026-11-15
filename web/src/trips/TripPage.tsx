@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {useActionState, useEffect, useMemo, useRef, useState} from 'react';
 import {useQueryClient, useSuspenseQuery} from '@tanstack/react-query';
 import {breakpoints} from '@workday/canvas-kit-react/common';
 import {InformationHighlight} from '@workday/canvas-kit-react/information-highlight';
@@ -9,11 +9,11 @@ import {useParams} from 'react-router';
 
 import {useApi} from '../api/ApiProvider.tsx';
 import {applyView, requestApproval, tripKeys, tripQuery} from '../api/trips';
-import type {FlightOption, TripView} from '../api/types';
 import {useSession} from '../auth/session.tsx';
 import {AgentPanel} from './AgentPanel.tsx';
 import {OfferList} from './OfferList.tsx';
-import {chooseFailure, optionFromApproval} from './offers';
+import {makeChooseAction, type ChooseState} from './chooseAction';
+import {shownOptions} from './offers';
 import {isOwner, tripStage} from './stage';
 import {TripHeading} from './TripHeading.tsx';
 
@@ -41,12 +41,7 @@ const styles = {
 };
 
 const TOAST_MS = 5000;
-
-// The offers on show: after a pick the view no longer carries them, so the chosen flight is the approval's own.
-function shownOptions(view: TripView, picking: boolean): FlightOption[] {
-  if (view.approval && !picking) return [optionFromApproval(view.approval)];
-  return view.options;
-}
+const START: ChooseState = {note: null};
 
 export function TripPage() {
   const {tripId = ''} = useParams();
@@ -59,31 +54,26 @@ export function TripPage() {
   const owner = isOwner(view, session?.workerId ?? '');
   const picking = stage === 'pick' && owner && !!view.pause_id;
 
-  const [working, setWorking] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
   const [toast, setToast] = useState(false);
   const [focusRequested, setFocusRequested] = useState(false);
   const statusRef = useRef<HTMLDivElement>(null);
 
-  // The pause id comes from the view the card was drawn from: a stale screen is refused (409).
-  async function choose(offerId: string | null) {
-    if (!view.pause_id || working) return;
-    setWorking(true);
-    setNote(null);
-    try {
-      applyView(queryClient, await requestApproval(client, view.trip_id, view.pause_id, offerId));
-      if (offerId !== null) {
-        setToast(true);
-        setFocusRequested(true);
-      }
-    } catch (error) {
-      const failure = chooseFailure(error);
-      if (failure.refetch) await queryClient.invalidateQueries({queryKey: tripKeys.detail(view.trip_id)});
-      setNote(failure.message);
-    } finally {
-      setWorking(false);
-    }
-  }
+  // One action for the life of the trip, so its guard survives re-renders. `pending` is true from the
+  // submit until the pick settles, for every card and "None of these" alike.
+  const chooseAction = useMemo(
+    () =>
+      makeChooseAction({
+        request: (pauseId, offerId) => requestApproval(client, tripId, pauseId, offerId),
+        apply: (next) => applyView(queryClient, next),
+        onRequested: () => {
+          setToast(true);
+          setFocusRequested(true);
+        },
+        refetch: () => queryClient.invalidateQueries({queryKey: tripKeys.detail(tripId)}),
+      }),
+    [client, queryClient, tripId],
+  );
+  const [{note}, pickAction, pending] = useActionState(chooseAction, START);
 
   useEffect(() => {
     if (!toast) return;
@@ -104,12 +94,16 @@ export function TripPage() {
       <div className={styles.work}>
         <TripHeading view={view} stage={stage} statusRef={statusRef} />
         {note && (
-          <InformationHighlight variant="caution">
+          <InformationHighlight variant="caution" role="alert">
             <InformationHighlight.Icon />
             <InformationHighlight.Heading>{note}</InformationHighlight.Heading>
           </InformationHighlight>
         )}
-        <OfferList options={shownOptions(view, picking)} onChoose={picking ? choose : undefined} busy={working} />
+        <OfferList
+          options={shownOptions(view, stage)}
+          pick={picking && view.pause_id ? {action: pickAction, pauseId: view.pause_id} : undefined}
+          busy={pending}
+        />
       </div>
       <AgentPanel view={view} stage={stage} owner={owner} />
       {toast && (
