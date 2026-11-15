@@ -11,6 +11,7 @@ import {useApi} from '../api/ApiProvider.tsx';
 import {applyView, requestApproval, tripKeys, tripQuery} from '../api/trips';
 import type {FlightOption, TripView} from '../api/types';
 import {useSession} from '../auth/session.tsx';
+import {AgentPanel} from './AgentPanel.tsx';
 import {OfferList} from './OfferList.tsx';
 import {chooseFailure, optionFromApproval} from './offers';
 import {isOwner, tripStage} from './stage';
@@ -110,8 +111,7 @@ export function TripPage() {
         )}
         <OfferList options={shownOptions(view, picking)} onChoose={picking ? choose : undefined} busy={working} />
       </div>
-      {/* The agent panel (Task 11) fills this region; it stacks below the work area on narrow screens. */}
-      <aside aria-label="Travel agent" />
+      <AgentPanel view={view} stage={stage} owner={owner} />
       {toast && (
         <div className={styles.toast}>
           <Toast mode="status">

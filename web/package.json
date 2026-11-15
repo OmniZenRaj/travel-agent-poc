@@ -22,6 +22,7 @@
     "@workday/canvas-kit-preview-react": "^16.2.21",
     "@workday/canvas-kit-react": "^16.2.21",
     "@workday/canvas-kit-styling": "^16.2.21",
+    "@workday/canvas-system-icons-web": "^5.2.0",
     "@workday/canvas-tokens-web": "^4.5.1",
     "openapi-fetch": "^0.17.0",
     "react": "^19.3.1",
