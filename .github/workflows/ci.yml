@@ -1,0 +1,41 @@
+# The checks CLAUDE.md asks for before every commit, on every push and pull request:
+# Python tests (no database, no traces, no live services) and the web build, lint and tests.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_call: # the deploy workflow runs these first
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run pytest -q
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      # Each script regenerates the API types from the committed openapi.json first.
+      - run: npm run build
+      - run: npm run lint
+      - run: npm test

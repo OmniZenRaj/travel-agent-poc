@@ -36,3 +36,9 @@ Nothing is free while it exists, so destroy it.
 - No backups, no deletion protection, one task, one secret for every value (each container is
   given only the keys it names).
 - The task's address changes on every `start`.
+
+## GitHub Actions
+- `.github/workflows/ci.yml` runs on every push and pull request: Python tests, then the web build, lint and tests.
+- `.github/workflows/deploy.yml` runs CI, builds the ARM64 image, pushes it to ECR (`:<sha>` and `:latest`) and rolls the ECS service. It runs on a push to `master` when the repo variable `DEPLOY_ENABLED` is `true`, or by hand ("Run workflow").
+- AWS access is GitHub OIDC (`deploy/terraform/github.tf`): the role `travelagent-github-deploy` can be assumed only by this repo's `master` branch, and may only push to the one ECR repository and roll the one service. No AWS keys are stored in GitHub; the role ARN is the repo variable `AWS_DEPLOY_ROLE_ARN`.
+- Migrations stay manual (`deploy/aws.sh db`). Before `destroy`, set `DEPLOY_ENABLED` to `false` (`gh variable set DEPLOY_ENABLED --body false`) so pushes to `master` stop trying to deploy.

@@ -1,6 +1,7 @@
 # The UI, built once and copied into the service image below. The service serves it on its own
 # origin when UI_DIST is set (api.py); locally the UI runs on the Vite dev server instead.
-FROM node:24-slim AS ui
+# The build machine's own platform: the output is static files, so it never needs emulating.
+FROM --platform=$BUILDPLATFORM node:24-slim AS ui
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci

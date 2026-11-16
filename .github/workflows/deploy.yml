@@ -1,0 +1,76 @@
+# Build the image, push it to ECR and roll the ECS service (deploy/README.md).
+# AWS access is GitHub OIDC: the job assumes travelagent-github-deploy (deploy/terraform/github.tf),
+# which only this repo's master branch may assume. No AWS keys are stored in GitHub.
+#
+# The stack exists only while the demo is up, so a push to master deploys only when the repo
+# variable DEPLOY_ENABLED is "true"; "Run workflow" deploys on demand. Migrations stay manual
+# (deploy/aws.sh db): a new migration is applied before the deploy that needs it.
+name: Deploy
+
+on:
+  push:
+    branches: [master]
+    paths-ignore: ["docs/**", "**/*.md"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write # to ask GitHub for the OIDC token AWS checks
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-2
+  ECR_REPOSITORY: travelagent-api
+  ECS_CLUSTER: travelagent
+  ECS_SERVICE: travelagent-api
+
+jobs:
+  ci:
+    if: github.event_name == 'workflow_dispatch' || vars.DEPLOY_ENABLED == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # Fargate runs ARM64 (Graviton); the runner is x86, so the Python stage builds under QEMU.
+      # The UI stage builds natively (Dockerfile: --platform=$BUILDPLATFORM).
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/arm64
+          push: true
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+            ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Roll the service onto the new image
+        run: |
+          count="$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
+            --query 'services[0].desiredCount' --output text)"
+          if [ "$count" = "0" ] || [ "$count" = "None" ]; then
+            echo "The service is stopped (deploy/aws.sh start runs it); the image is pushed only."
+            exit 0
+          fi
+          # The task definition names :latest, so a new deployment pulls the image just pushed.
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" --force-new-deployment > /dev/null
+          aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE"
+          echo "Deployed ${GITHUB_SHA::7}."
