@@ -2,10 +2,12 @@
 # Only workflows on this repo's master branch may assume the role, and the role may only push to
 # the one ECR repository and roll the one ECS service.
 
-variable "github_repo" {
-  description = "owner/name of the GitHub repository allowed to deploy"
+variable "github_subject_prefix" {
+  description = "The repo's OIDC subject prefix: gh api repos/OWNER/REPO/actions/oidc/customization/sub"
   type        = string
-  default     = "OmniZenRaj/travel-agent-poc"
+  # GitHub's immutable format: owner and repo with their numeric ids, so a renamed or re-created
+  # repository with the same name cannot match.
+  default = "repo:OmniZenRaj@36510288/travel-agent-poc@1459480596"
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
@@ -28,7 +30,7 @@ data "aws_iam_policy_document" "github_assume" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:ref:refs/heads/master"]
+      values   = ["${var.github_subject_prefix}:ref:refs/heads/master"]
     }
   }
 }
