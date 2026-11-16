@@ -63,7 +63,9 @@ export function devSignIn(repoRoot: string): Plugin {
 
   return {
     name: 'dev-sign-in',
-    apply: 'serve',
+    // The dev server only: not a build, and not Vitest, which also starts a server but must not
+    // need Python (CI's web job has none).
+    apply: (_config, {command}) => command === 'serve' && !process.env.VITEST,
     async configureServer(server) {
       const workers = (JSON.parse((await mint('--list')).stdout) as Worker[]);
 
