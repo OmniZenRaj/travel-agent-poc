@@ -60,8 +60,10 @@ describe('formatFee', () => {
 });
 
 describe('formatInstant', () => {
-  const opts = {locale: 'en-US', timeZone: 'America/Vancouver'};
-  const now = new Date('2026-11-16T20:00:00Z'); // 12:00 Nov 16 in Vancouver
+  // A fixed UTC-8 zone, so the expected times do not depend on the machine's time zone data:
+  // America/Vancouver went to permanent UTC-7 on 2026-11-01 (tz 2026b), and older data disagrees.
+  const opts = {locale: 'en-US', timeZone: 'Etc/GMT+8'};
+  const now = new Date('2026-11-16T20:00:00Z'); // 12:00 Nov 16 at UTC-8
   it('shows only the time for today', () => {
     expect(formatInstant('2026-11-17T00:00:00Z', {...opts, now})).toBe('4:00 PM');
   });

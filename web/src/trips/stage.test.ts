@@ -23,7 +23,9 @@ function view(extra: Partial<TripView> = {}): TripView {
   } as unknown as TripView;
 }
 
-const opts = {locale: 'en-US', timeZone: 'America/Vancouver', now: new Date('2026-11-16T20:00:00Z')};
+// A fixed UTC-8 zone, so the expected times do not depend on the machine's time zone data:
+// America/Vancouver went to permanent UTC-7 on 2026-11-01 (tz 2026b), and older data disagrees.
+const opts = {locale: 'en-US', timeZone: 'Etc/GMT+8', now: new Date('2026-11-16T20:00:00Z')};
 
 describe('tripStage', () => {
   it('is conversation with nothing going on', () => {
