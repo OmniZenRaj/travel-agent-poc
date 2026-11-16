@@ -2,7 +2,10 @@ import createClient, {type Client} from 'openapi-fetch';
 
 import type {paths} from './schema';
 
-export const API_BASE_URL: string = import.meta.env.VITE_API_URL ?? 'http://localhost:8080';
+// In dev the trip service runs on its own port. A production build is served by the trip service
+// itself (api.py, UI_DIST), so it calls its own origin: '' makes every path relative.
+export const API_BASE_URL: string =
+  import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? 'http://localhost:8080' : '');
 
 export class ApiError extends Error {
   status: number;

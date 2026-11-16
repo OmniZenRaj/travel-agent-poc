@@ -10,6 +10,10 @@
     POST /trips/{id}/answers        {"pause_id": "...", "answer": {...}} a participant
     GET  /healthz                   the database answers
 
+The deployed demo (deploy/README.md) adds two things, both off by default: the dev sign-in
+(GET /dev/workers, POST /dev/token) with DEMO_SIGN_IN=on, and the built UI on the same origin
+with UI_DIST=<path to web/dist>.
+
 Every request but /healthz carries `Authorization: Bearer <token>` (the same tokens as
 server_auth.py; `uv run python mint_token.py W-1001` prints one). This file turns a request into
 a call on TripService and its result or refusal into a response. What a caller may do is decided
@@ -24,18 +28,22 @@ shared with reads. Real fix: runs on a queue with their own workers, and a strea
 import json
 import logging
 import os
+import pathlib
 import sys
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from domain_models import CallerIdentity, Refusal, TripList, TripView, Viewer
 from records import RecordConflict, RecordsUnavailable, TripRecords
-from server_auth import MIN_SECRET_BYTES, SECRET_VARIABLE, TokenRefused, caller_from_token
+from seed import WORKERS
+from server_auth import MIN_SECRET_BYTES, SECRET_VARIABLE, TokenRefused, caller_from_token, mint
 from trip_service import MAX_MESSAGE_CHARACTERS, Busy, Forbidden, InvalidRequest, NotFound, NotWaiting, TripService
 
 logger = logging.getLogger(__name__)
@@ -43,6 +51,8 @@ logger = logging.getLogger(__name__)
 MAX_BODY_BYTES = 64 * 1024  # a message is at most a few thousand characters; an answer is smaller
 UI_ORIGIN_VARIABLE = "UI_ORIGIN"  # the one web origin allowed to call this API from a browser
 DEFAULT_UI_ORIGIN = "http://localhost:5173"
+DEMO_SIGN_IN_VARIABLE = "DEMO_SIGN_IN"  # "on": the service mints tokens for seed workers (deployed demo only)
+UI_DIST_VARIABLE = "UI_DIST"  # a built UI (web/dist) for the service to serve on its own origin
 
 
 class MessageBody(BaseModel):
@@ -84,9 +94,16 @@ def service_from_env() -> tuple[TripService, TripRecords]:
     return TripService(graph, records), records
 
 
-def create_app(service: TripService | None = None, records: TripRecords | None = None, secret: str | None = None) -> FastAPI:
+def create_app(
+    service: TripService | None = None,
+    records: TripRecords | None = None,
+    secret: str | None = None,
+    demo_sign_in: bool | None = None,
+    ui_dist: str | None = None,
+) -> FastAPI:
     """The app. With no arguments it builds the real service when it starts (and fails to start
-    if it cannot); tests pass a service of their own."""
+    if it cannot); tests pass a service of their own. demo_sign_in and ui_dist default to
+    DEMO_SIGN_IN and UI_DIST in the environment (the deployed demo; both off here)."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -165,6 +182,11 @@ def create_app(service: TripService | None = None, records: TripRecords | None =
     def answer(trip_id: str, body: AnswerBody, who: Caller, service: Service) -> TripView:
         return service.answer(who, trip_id, body.pause_id, body.answer)
 
+    if demo_sign_in is None:
+        demo_sign_in = os.environ.get(DEMO_SIGN_IN_VARIABLE, "").strip() == "on"
+    if demo_sign_in:
+        _add_demo_sign_in(app, lambda: secret if secret is not None else os.environ.get(SECRET_VARIABLE, ""))
+
     @app.get("/healthz", responses={500: {"model": Refusal}, 503: {"model": Refusal}})
     def healthz(request: Request) -> dict[str, str]:
         request.app.state.records.recorded_events("healthcheck", "none")  # a round trip to the store
@@ -198,7 +220,76 @@ def create_app(service: TripService | None = None, records: TripRecords | None =
         logger.error("request failed: %s", type(error).__name__, exc_info=error)
         return JSONResponse(status_code=500, content={"detail": "Something went wrong"})
 
+    dist = ui_dist if ui_dist is not None else os.environ.get(UI_DIST_VARIABLE, "").strip()
+    if dist:
+        _serve_ui(app, pathlib.Path(dist))  # last: its catch-all mount must come after every route
     return app
+
+
+# ------------------------------------------------------------ the deployed demo (deploy/README.md)
+class DemoWorker(BaseModel):
+    """A seed worker someone may sign in as, on the demo sign-in page."""
+
+    worker_id: str
+    name: str
+    job_title: str
+
+
+class DemoTokenBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    worker_id: str = Field(min_length=1, max_length=50)
+
+
+def _add_demo_sign_in(app: FastAPI, secret: Callable[[], str]) -> None:
+    """The Vite dev server's sign-in (web/dev/signIn.ts), served by the service itself, so the
+    built UI can sign in where there is no Vite server: GET /dev/workers and POST /dev/token, the
+    same contract. Off unless DEMO_SIGN_IN=on.
+
+    SHORTCUT: anyone who reaches the service can sign in as any seed worker. The deployed demo
+    allows one IP address in (deploy/terraform, allowed_cidr) and is destroyed after use. Real
+    fix: OIDC sign-in with Workday as the identity provider.
+    """
+    logger.warning("demo sign-in is on: anyone who can reach this service can sign in as a seed worker")
+
+    def same_origin(request: Request) -> None:
+        # A browser sends Origin on every POST. Only the page this service served may ask.
+        if request.headers.get("origin") != f"{request.url.scheme}://{request.url.netloc}":
+            raise HTTPException(status_code=403, detail="Origin not allowed")
+
+    @app.get("/dev/workers", include_in_schema=False)
+    def demo_workers() -> list[DemoWorker]:
+        return [DemoWorker(worker_id=w.worker_id, name=w.name, job_title=w.job_title) for w in sorted(WORKERS.values(), key=lambda w: w.worker_id)]
+
+    @app.post("/dev/token", include_in_schema=False, dependencies=[Depends(same_origin)])
+    def demo_token(body: DemoTokenBody) -> dict[str, str]:
+        worker = WORKERS.get(body.worker_id)
+        if worker is None:
+            raise HTTPException(status_code=404, detail="Unknown worker")
+        return {"token": mint(CallerIdentity(tenant_id=worker.tenant_id, worker_id=worker.worker_id), secret())}
+
+
+# The paths a browser may open that belong to the service, not the UI.
+_SERVICE_PAGES = ("/docs", "/redoc", "/openapi.json")
+
+
+def _serve_ui(app: FastAPI, dist: pathlib.Path) -> None:
+    """Serve the built UI (web/dist) from this service, so the UI and the API share one origin
+    and need no CORS. A browser opening a page (/trips/abc) gets index.html and the UI's router
+    takes over; the UI's own calls to the same paths ask for JSON and reach the API."""
+    index = dist / "index.html"
+    if not index.is_file():
+        raise RuntimeError(f"{UI_DIST_VARIABLE}={dist} has no index.html; build the UI first (cd web && npm run build)")
+
+    @app.middleware("http")
+    async def pages_are_the_ui(request: Request, call_next):
+        # A page load asks for text/html; fetch() from the UI sends */* and goes to the API.
+        wants_page = "text/html" in request.headers.get("accept", "")
+        if request.method == "GET" and wants_page and not request.url.path.startswith(_SERVICE_PAGES):
+            return FileResponse(index)
+        return await call_next(request)
+
+    app.mount("/", StaticFiles(directory=dist), name="ui")
 
 
 app = create_app()

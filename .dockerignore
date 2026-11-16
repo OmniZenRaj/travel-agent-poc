@@ -3,7 +3,9 @@
 .git
 .venv
 venv
-web
+web/node_modules
+web/dist
+deploy
 temp
 tests
 docs

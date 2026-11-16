@@ -87,8 +87,8 @@ def checked_url(name: str, env: dict[str, str] | None = None) -> str:
     protected in transit: a host that is not this machine must be reached with
     sslmode=verify-full (the server's certificate is checked, and that it is for that host).
     DATABASE_PLAINTEXT_HOSTS names hosts to exempt, for a container network on one machine.
-    SHORTCUT: verify-full needs the RDS certificate bundle in the image (sslrootcert); nothing
-    here ships it. Real fix: with the deploy.
+    On RDS the URL also names the certificate bundle the image ships: &sslrootcert=/app/rds-ca.pem
+    (Dockerfile; deploy/terraform builds the URLs).
     """
     env = os.environ if env is None else env
     url = env.get(name, "").strip()

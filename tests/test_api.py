@@ -217,3 +217,66 @@ def test_the_service_refuses_to_start_without_a_database_or_a_real_secret(monkey
     monkeypatch.setenv("AUTH_TOKEN_SECRET", SECRET)
     with pytest.raises(Exception, match="DATABASE_URL is not set"):  # tests/conftest.py clears it
         service_from_env()
+
+
+# ------------------------------------------------------------ the deployed demo: sign-in and the UI
+def demo(stage, **options) -> TestClient:
+    return TestClient(create_app(stage.service, stage.records, secret=SECRET, **options))
+
+
+def test_demo_sign_in_is_off_unless_asked_for(stage, monkeypatch):
+    monkeypatch.delenv("DEMO_SIGN_IN", raising=False)
+    with demo(stage) as client:
+        assert client.get("/dev/workers").status_code == 404
+        assert client.post("/dev/token", json={"worker_id": "W-1001"}, headers={"origin": "http://testserver"}).status_code == 404
+
+
+def test_demo_sign_in_mints_a_token_the_api_accepts(stage):
+    with demo(stage, demo_sign_in=True) as client:
+        workers = client.get("/dev/workers").json()
+        assert {"worker_id", "name", "job_title"} == set(workers[0]) and "W-1001" in [w["worker_id"] for w in workers]
+        made = client.post("/dev/token", json={"worker_id": "W-1001"}, headers={"origin": "http://testserver"})
+        assert made.status_code == 200
+        assert client.get("/me", headers={"Authorization": f"Bearer {made.json()['token']}"}).status_code == 200
+
+
+@pytest.mark.parametrize("origin", [None, "http://evil.example", "http://testserver:9999"])
+def test_demo_sign_in_mints_only_for_the_page_it_served(stage, origin):
+    headers = {"origin": origin} if origin else {}
+    with demo(stage, demo_sign_in=True) as client:
+        assert client.post("/dev/token", json={"worker_id": "W-1001"}, headers=headers).status_code == 403
+
+
+def test_demo_sign_in_refuses_a_worker_not_on_file(stage):
+    with demo(stage, demo_sign_in=True) as client:
+        assert client.post("/dev/token", json={"worker_id": "W-9999"}, headers={"origin": "http://testserver"}).status_code == 404
+
+
+def test_demo_sign_in_stays_out_of_the_api_contract(stage):
+    with demo(stage, demo_sign_in=True) as client:
+        assert not any(p.startswith("/dev/") for p in client.get("/openapi.json").json()["paths"])
+
+
+@pytest.fixture
+def dist(tmp_path):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<html>the ui</html>")
+    (tmp_path / "assets" / "app.js").write_text("console.log('ui')")
+    return tmp_path
+
+
+def test_the_service_serves_the_built_ui_on_its_own_origin(stage, dist):
+    page = {"accept": "text/html,application/xhtml+xml"}
+    with demo(stage, ui_dist=str(dist)) as client:
+        assert client.get("/", headers=page).text == "<html>the ui</html>"
+        assert client.get("/trips/abc", headers=page).text == "<html>the ui</html>"  # a deep link: the UI's router takes it
+        assert client.get("/assets/app.js").text == "console.log('ui')"
+        # The UI's own calls to the same path reach the API.
+        assert client.get("/trips/abc").status_code == 401
+        assert client.get("/trips", headers=as_(SAM)).json()["trips"] == []
+        assert "the ui" not in client.get("/docs", headers=page).text
+
+
+def test_the_service_refuses_to_start_with_a_ui_folder_that_has_no_build(stage, tmp_path):
+    with pytest.raises(RuntimeError, match="no index.html"):
+        demo(stage, ui_dist=str(tmp_path))

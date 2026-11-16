@@ -26,3 +26,9 @@ docs/reference/
 
 # A stray virtualenv; the project uses uv and .venv
 venv/
+
+# Terraform: provider cache and local state (the state holds generated passwords)
+deploy/terraform/.terraform/
+deploy/terraform/*.tfstate
+deploy/terraform/*.tfstate.*
+deploy/terraform/*.tfvars
