@@ -13,6 +13,9 @@ os.environ["LANGCHAIN_TRACING_V2"] = "false"
 # read the URLs from .env themselves (tests/db_fixtures.py).
 for _name in ("DATABASE_URL", "DATABASE_OWNER_URL", "DATABASE_MASTER_URL"):
     os.environ[_name] = ""
+# Importing the workflow builds its Bedrock client, and boto3 will not build one without a region.
+# A developer's ~/.aws/config supplies it; CI has none. No test here calls the model.
+os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-2")
 from decimal import Decimal
 
 import pytest
